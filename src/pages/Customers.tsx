@@ -98,6 +98,9 @@ export const Customers: React.FC<CustomersProps> = ({ onViewInvoice: _onViewInvo
 
   const handlePaymentRecorded = async (payment: CustomerPayment) => {
     setSuccessNotification(`Payment of ${formatMoney(payment.amount)} recorded! Receipt: ${payment.receiptNumber}`);
+    if (payment.customer) {
+      setPaymentCustomer(payment.customer);
+    }
     setActiveReceiptPayment(payment);
     setIsReceiptModalOpen(true);
     await loadData();

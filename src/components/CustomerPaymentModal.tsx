@@ -176,7 +176,10 @@ export const CustomerPaymentModal: React.FC<CustomerPaymentModalProps> = ({
         lorryId: selectedLorryId || undefined
       });
 
-      onPaymentRecorded(res.payment);
+      onPaymentRecorded({
+        ...res.payment,
+        customer: res.customer || res.payment.customer
+      });
       onClose();
     } catch (err: any) {
       setError(err.response?.data?.error || err.message || 'Failed to record customer payment.');

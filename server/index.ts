@@ -28,7 +28,7 @@ app.get('/api/health', (_req, res) => {
 const SETTINGS_FILE = path.join(__dirname, '../settings.json');
 
 const defaultSettings = {
-  companyName: 'Samantha Distributors',
+  companyName: 'SunBakers Distributors',
   tagline: 'Fast Reliable Delivery',
   phone: '0717874286 / 0717914437',
   email: 'distribution@example.com',
@@ -3909,7 +3909,7 @@ app.post('/api/customers/:id/payments', async (req: Request, res: Response) => {
 
     res.status(201).json({
       message: `Payment of ${payAmount} recorded for ${customer.name}. Receipt: ${receiptNumber}.`,
-      payment: result.payment,
+      payment: { ...result.payment, customer: result.customer },
       allocations: result.allocations,
       customer: result.customer
     });

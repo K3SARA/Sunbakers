@@ -41,7 +41,7 @@ export const CustomerReceiptModal: React.FC<CustomerReceiptModalProps> = ({
     );
   };
 
-  const cust = customer || payment.customer;
+  const cust = payment.customer || customer;
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 bg-slate-900/60 backdrop-blur-xs animate-fadeIn">
