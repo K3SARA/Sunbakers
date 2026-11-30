@@ -859,33 +859,42 @@ export const RepBilling: React.FC<RepBillingProps> = ({
     );
   }, [repCollections, collectionsSearch]);
 
-  // Distinct Brands
+  // Only show items actually loaded in the selected lorry (with stock > 0)
+  const lorryLoadedProducts = useMemo(() => {
+    if (!selectedLorryId) return products;
+    return products.filter(p => {
+      const s = lorryStockMap.get(p.id);
+      return s && (s.stock > 0 || s.freeStock > 0);
+    });
+  }, [products, selectedLorryId, lorryStockMap]);
+
+  // Distinct Brands (only from items loaded in the lorry)
   const availableBrands = useMemo(() => {
     const brands = new Set<string>();
-    products.forEach(p => {
+    lorryLoadedProducts.forEach(p => {
       if (p.category && p.category.trim()) {
         brands.add(p.category.trim());
       }
     });
     return Array.from(brands).sort();
-  }, [products]);
+  }, [lorryLoadedProducts]);
 
-  // Brand products
+  // Brand products (only from items loaded in the lorry)
   const brandProducts = useMemo(() => {
     if (!selectedBrand) return [];
-    return products.filter(p => {
+    return lorryLoadedProducts.filter(p => {
       const matchBrand = p.category.toLowerCase() === selectedBrand.toLowerCase();
       if (!matchBrand) return false;
       if (!itemSearch.trim()) return true;
       const q = itemSearch.toLowerCase();
       return p.name.toLowerCase().includes(q) || p.sku.toLowerCase().includes(q);
     });
-  }, [products, selectedBrand, itemSearch]);
+  }, [lorryLoadedProducts, selectedBrand, itemSearch]);
 
   // Cart Management
   const executeAddToCart = (product: Product, qty: number = 1) => {
     const stockInfo = lorryStockMap.get(product.id);
-    const lorryStock = stockInfo ? stockInfo.stock : product.currentStock;
+    const lorryStock = selectedLorryId ? (stockInfo ? stockInfo.stock : 0) : product.currentStock;
     const buyRatio = product.freeRatioBuy || 0;
     const getRatio = product.freeRatioGet || 0;
     const calcFree = (q: number) => (buyRatio > 0 && getRatio > 0 && q > 0 ? Math.floor(q / buyRatio) * getRatio : 0);
@@ -2684,9 +2693,18 @@ export const RepBilling: React.FC<RepBillingProps> = ({
         {/* ======================================================== */}
         {currentStep === 3 && (
           <div className="space-y-3">
+            {availableBrands.length === 0 ? (
+              <div className="p-8 bg-white border border-dashed border-slate-200 rounded-2xl text-center space-y-1.5">
+                <Truck className="w-8 h-8 text-slate-300 mx-auto" />
+                <p className="text-xs font-bold text-slate-700">No Loaded Stock in Lorry</p>
+                <p className="text-[11px] text-slate-400">
+                  No items are currently loaded on {selectedLorry?.vehicleNumber || 'this lorry'}. Please load stock from Admin → Morning Lorry Load.
+                </p>
+              </div>
+            ) : (
             <div className="grid grid-cols-2 gap-2.5">
               {availableBrands.map(brand => {
-                const count = products.filter(p => p.category.toLowerCase() === brand.toLowerCase()).length;
+                const count = lorryLoadedProducts.filter(p => p.category.toLowerCase() === brand.toLowerCase()).length;
                 return (
                   <button
                     key={brand}
@@ -2709,6 +2727,7 @@ export const RepBilling: React.FC<RepBillingProps> = ({
                 );
               })}
             </div>
+            )}
 
             <div className="flex items-center justify-between pt-2">
               <button
@@ -2767,8 +2786,8 @@ export const RepBilling: React.FC<RepBillingProps> = ({
             <div className="space-y-2 max-h-[55vh] overflow-y-auto pr-0.5">
               {brandProducts.map(product => {
                 const stockInfo = lorryStockMap.get(product.id);
-                const regularStock = stockInfo ? stockInfo.stock : product.currentStock;
-                const freeStock = stockInfo ? stockInfo.freeStock : (product.freeStock || 0);
+                const regularStock = selectedLorryId ? (stockInfo ? stockInfo.stock : 0) : product.currentStock;
+                const freeStock = selectedLorryId ? (stockInfo ? stockInfo.freeStock : 0) : (product.freeStock || 0);
                 const inCart = cart.find(i => i.productId === product.id);
 
                 return (
