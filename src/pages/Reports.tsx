@@ -1103,6 +1103,11 @@ export const Reports: React.FC<ReportsProps> = ({ isActive }) => {
                             <span className="font-mono font-bold text-slate-900 text-base">
                               {formatMoney(r.periodSales)}
                             </span>
+                            {(r.periodReturnsDeducted ?? 0) > 0 && (
+                              <span className="text-[10px] font-mono font-semibold text-amber-700 block">
+                                -{formatMoney(r.periodReturnsDeducted || 0)} returns
+                              </span>
+                            )}
                             <span className="text-[11px] text-slate-400 block">
                               {r.ordersCount} bills
                             </span>

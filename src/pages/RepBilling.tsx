@@ -33,7 +33,7 @@ import {
   WifiOff,
   CloudUpload
 } from 'lucide-react';
-import { Customer, Product, Lorry, Order, User, RepTargetProgress, Expense, CustomerPayment, CustomerBilledProduct } from '../types';
+import { Customer, Product, Lorry, Order, User, RepTargetProgress, Expense, CustomerPayment, CustomerBilledProduct, BilledProductSourceOrder } from '../types';
 import { CustomerService, LorryService, ProductService, OrderService, AuthService, ExpenseService } from '../services/api';
 import {
   OfflineCache,
@@ -76,6 +76,8 @@ export interface RepReturnItem {
   unitPrice: number;
   returnType: 'DAMAGE' | 'RESALE';
   reason?: string;
+  sourceOrderId?: string;
+  sourceOrderLabel?: string;
 }
 
 interface RepBillingProps {
@@ -120,6 +122,7 @@ export const RepBilling: React.FC<RepBillingProps> = ({
   const [returnItems, setReturnItems] = useState<RepReturnItem[]>([]);
   const [showAddReturnModal, setShowAddReturnModal] = useState<boolean>(false);
   const [returnSelectedProductId, setReturnSelectedProductId] = useState<string>('');
+  const [returnSourceOrderId, setReturnSourceOrderId] = useState<string>('');
   const [returnType, setReturnType] = useState<'DAMAGE' | 'RESALE'>('DAMAGE');
   const [returnQty, setReturnQty] = useState<number>(1);
   const [returnUnitPrice, setReturnUnitPrice] = useState<string>('');
@@ -768,7 +771,7 @@ export const RepBilling: React.FC<RepBillingProps> = ({
 
   // Eligible products for returns: previously billed products + any items in current cart
   const eligibleReturnProducts = useMemo(() => {
-    const map = new Map<string, { id: string; name: string; sku?: string; unit: string; unitPrice: number; lastBilledPrice?: number }>();
+    const map = new Map<string, { id: string; name: string; sku?: string; unit: string; unitPrice: number; lastBilledPrice?: number; sourceOrders?: BilledProductSourceOrder[] }>();
     customerBilledProducts.forEach(p => {
       map.set(p.id, {
         id: p.id,
@@ -776,7 +779,8 @@ export const RepBilling: React.FC<RepBillingProps> = ({
         sku: p.sku,
         unit: p.unit || 'pcs',
         unitPrice: p.unitPrice,
-        lastBilledPrice: p.lastBilledPrice
+        lastBilledPrice: p.lastBilledPrice,
+        sourceOrders: p.sourceOrders
       });
     });
     cart.forEach(ci => {
@@ -1023,7 +1027,9 @@ export const RepBilling: React.FC<RepBillingProps> = ({
     }
     const defaultProduct = eligibleReturnProducts[0];
     setReturnSelectedProductId(defaultProduct.id);
-    setReturnUnitPrice((defaultProduct.lastBilledPrice ?? defaultProduct.unitPrice).toString());
+    const firstSource = defaultProduct.sourceOrders?.[0];
+    setReturnSourceOrderId(firstSource?.orderId || '');
+    setReturnUnitPrice((firstSource?.unitPrice ?? defaultProduct.lastBilledPrice ?? defaultProduct.unitPrice).toString());
     setReturnType('DAMAGE');
     setReturnQty(1);
     setReturnReason('Stale / Expired');
@@ -1034,7 +1040,11 @@ export const RepBilling: React.FC<RepBillingProps> = ({
     setReturnSelectedProductId(productId);
     const prod = eligibleReturnProducts.find(p => p.id === productId);
     if (prod) {
-      setReturnUnitPrice((prod.lastBilledPrice ?? prod.unitPrice).toString());
+      const firstSource = prod.sourceOrders?.[0];
+      setReturnSourceOrderId(firstSource?.orderId || '');
+      setReturnUnitPrice((firstSource?.unitPrice ?? prod.lastBilledPrice ?? prod.unitPrice).toString());
+    } else {
+      setReturnSourceOrderId('');
     }
   };
 
@@ -1051,9 +1061,10 @@ export const RepBilling: React.FC<RepBillingProps> = ({
     }
     const price = parseFloat(returnUnitPrice);
     const safePrice = isNaN(price) || price < 0 ? (prod.lastBilledPrice ?? prod.unitPrice) : price;
+    const sourceOrd = prod.sourceOrders?.find(s => s.orderId === returnSourceOrderId) || prod.sourceOrders?.[0];
 
     setReturnItems(prev => {
-      const existingIndex = prev.findIndex(r => r.productId === prod.id && r.returnType === returnType);
+      const existingIndex = prev.findIndex(r => r.productId === prod.id && r.returnType === returnType && r.sourceOrderId === sourceOrd?.orderId);
       if (existingIndex >= 0) {
         const next = [...prev];
         next[existingIndex] = {
@@ -1074,7 +1085,11 @@ export const RepBilling: React.FC<RepBillingProps> = ({
           quantity: qty,
           unitPrice: safePrice,
           returnType,
-          reason: returnReason.trim() || (returnType === 'DAMAGE' ? 'Stale / Expired' : 'Good Resellable')
+          reason: returnReason.trim() || (returnType === 'DAMAGE' ? 'Stale / Expired' : 'Good Resellable'),
+          sourceOrderId: sourceOrd?.orderId,
+          sourceOrderLabel: sourceOrd
+            ? `${sourceOrd.paperBillNumber || sourceOrd.orderNumber}${sourceOrd.vehicleNumber ? ` • ${sourceOrd.vehicleNumber}` : ''}`
+            : undefined
         }
       ];
     });
@@ -1277,7 +1292,8 @@ export const RepBilling: React.FC<RepBillingProps> = ({
         quantity: ret.quantity,
         unitPrice: ret.unitPrice,
         returnType: ret.returnType,
-        reason: ret.reason
+        reason: ret.reason,
+        sourceOrderId: ret.sourceOrderId
       }));
 
       const previousBillsPayload =
@@ -3407,6 +3423,11 @@ export const RepBilling: React.FC<RepBillingProps> = ({
                     <div className="flex items-center justify-between text-[11px] font-semibold text-slate-600">
                       <span>
                         Achieved Today: <strong className="text-slate-900">{formatMoney(targetProgress?.achievedToday || 0)}</strong>
+                        {(targetProgress?.todayReturnsDeducted ?? 0) > 0 && (
+                          <span className="ml-1.5 text-[10px] font-mono text-amber-700">
+                            (-{formatMoney(targetProgress?.todayReturnsDeducted || 0)} ret)
+                          </span>
+                        )}
                       </span>
                       <span className={(targetProgress?.dailyPercentage || 0) >= 100 ? 'text-emerald-700 font-bold' : 'text-amber-800 font-bold'}>
                         {targetProgress?.dailyPercentage || 0}%
@@ -3548,6 +3569,51 @@ export const RepBilling: React.FC<RepBillingProps> = ({
                   ))}
                 </select>
               </div>
+
+              {/* Source Bill Attribution (Ultra-Clean Pill / Selector) */}
+              {(() => {
+                const activeRetProd = eligibleReturnProducts.find(p => p.id === returnSelectedProductId);
+                const sources = activeRetProd?.sourceOrders || [];
+                if (sources.length === 0) return null;
+                return (
+                  <div className="p-2.5 bg-slate-50 border border-slate-200/80 rounded-xl space-y-1">
+                    <div className="flex items-center justify-between">
+                      <span className="text-[10px] font-bold text-slate-500 uppercase tracking-wider">
+                        Deducts From Billed Rep
+                      </span>
+                      <span className="text-[10px] font-semibold text-slate-400">
+                        {sources.length === 1 ? 'Auto-matched' : `${sources.length} bills`}
+                      </span>
+                    </div>
+                    {sources.length === 1 ? (
+                      <div className="text-xs font-bold text-slate-800 flex items-center justify-between">
+                        <span className="font-mono">
+                          #{sources[0].paperBillNumber || sources[0].orderNumber}
+                        </span>
+                        <span className="text-[10px] font-semibold text-amber-700 bg-amber-50 px-2 py-0.5 rounded-md border border-amber-200/70">
+                          {sources[0].vehicleNumber || sources[0].driverName || 'Office'}
+                        </span>
+                      </div>
+                    ) : (
+                      <select
+                        value={returnSourceOrderId}
+                        onChange={(e) => {
+                          setReturnSourceOrderId(e.target.value);
+                          const match = sources.find(s => s.orderId === e.target.value);
+                          if (match) setReturnUnitPrice(match.unitPrice.toString());
+                        }}
+                        className="w-full bg-white border border-slate-200 rounded-lg px-2.5 py-1.5 text-xs font-semibold text-slate-800 focus:outline-none focus:ring-1 focus:ring-blue-500"
+                      >
+                        {sources.map(so => (
+                          <option key={so.orderId} value={so.orderId}>
+                            #{so.paperBillNumber || so.orderNumber} • {so.vehicleNumber || 'Office'} • {new Date(so.createdAt).toLocaleDateString()} ({formatMoney(so.unitPrice)})
+                          </option>
+                        ))}
+                      </select>
+                    )}
+                  </div>
+                );
+              })()}
 
               {/* Condition / Return Type */}
               <div>

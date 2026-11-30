@@ -44,6 +44,7 @@ interface BillReturnRow {
   unitPrice?: number;
   returnType: 'DAMAGE' | 'RESALE';
   reason?: string;
+  sourceOrderId?: string;
 }
 
 interface BillEntryProps {
@@ -786,7 +787,8 @@ export const BillEntry: React.FC<BillEntryProps> = ({ onViewInvoice, isActive = 
         quantity: r.quantity,
         unitPrice: r.unitPrice,
         returnType: r.returnType,
-        reason: r.reason
+        reason: r.reason,
+        sourceOrderId: r.sourceOrderId
       }));
 
       if (billMode === 'LORRY') {

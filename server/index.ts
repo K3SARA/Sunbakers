@@ -483,21 +483,56 @@ app.get('/api/reps/my-targets', async (req: Request, res: Response) => {
       orderWhereMonth.lorryId = effectiveLorryId;
     }
 
-    const todayAgg = await prisma.order.aggregate({
-      _sum: { netTotal: true },
-      _count: { id: true },
-      where: orderWhereToday
-    });
-    const achievedToday = todayAgg._sum.netTotal || 0;
-    const todayBillsCount = todayAgg._count.id || 0;
+    const [todayOrders, monthOrders, todayReturns, monthReturns] = await Promise.all([
+      prisma.order.findMany({
+        where: orderWhereToday,
+        select: { id: true, subtotal: true, discountAmount: true }
+      }),
+      prisma.order.findMany({
+        where: orderWhereMonth,
+        select: { id: true, subtotal: true, discountAmount: true }
+      }),
+      prisma.orderReturn.findMany({
+        where: {
+          createdAt: { gte: startOfDay },
+          order: { status: { not: 'CANCELLED' } },
+          ...(effectiveLorryId
+            ? {
+                OR: [
+                  { attributedLorryId: effectiveLorryId },
+                  { attributedLorryId: null, order: { lorryId: effectiveLorryId } }
+                ]
+              }
+            : {})
+        },
+        select: { total: true }
+      }),
+      prisma.orderReturn.findMany({
+        where: {
+          createdAt: { gte: startOfMonth },
+          order: { status: { not: 'CANCELLED' } },
+          ...(effectiveLorryId
+            ? {
+                OR: [
+                  { attributedLorryId: effectiveLorryId },
+                  { attributedLorryId: null, order: { lorryId: effectiveLorryId } }
+                ]
+              }
+            : {})
+        },
+        select: { total: true }
+      })
+    ]);
 
-    const monthAgg = await prisma.order.aggregate({
-      _sum: { netTotal: true },
-      _count: { id: true },
-      where: orderWhereMonth
-    });
-    const achievedMonth = monthAgg._sum.netTotal || 0;
-    const monthBillsCount = monthAgg._count.id || 0;
+    const grossToday = todayOrders.reduce((s, o) => s + Math.max(0, (o.subtotal || 0) - (o.discountAmount || 0)), 0);
+    const todayReturnsDeducted = todayReturns.reduce((s, r) => s + (r.total || 0), 0);
+    const achievedToday = Math.max(0, grossToday - todayReturnsDeducted);
+    const todayBillsCount = todayOrders.length;
+
+    const grossMonth = monthOrders.reduce((s, o) => s + Math.max(0, (o.subtotal || 0) - (o.discountAmount || 0)), 0);
+    const monthReturnsDeducted = monthReturns.reduce((s, r) => s + (r.total || 0), 0);
+    const achievedMonth = Math.max(0, grossMonth - monthReturnsDeducted);
+    const monthBillsCount = monthOrders.length;
 
     const dailyTarget = targetUser?.dailyTarget || 20000;
     const monthlyTarget = targetUser?.monthlyTarget || 500000;
@@ -514,6 +549,8 @@ app.get('/api/reps/my-targets', async (req: Request, res: Response) => {
       targetNewClients,
       achievedToday,
       achievedMonth,
+      todayReturnsDeducted,
+      monthReturnsDeducted,
       todayBillsCount,
       monthBillsCount,
       dailyPercentage,
@@ -3045,22 +3082,52 @@ app.post('/api/lorries/:id/bills', async (req: Request, res: Response) => {
 
           const retProduct = await tx.product.findUniqueOrThrow({ where: { id: ret.productId } });
 
-          // Business Rule: Customer can only return products they were billed for
+          // Business Rule: Customer can only return products they were billed for,
+          // and return value reduces the original billed rep's sales value.
           const isBilledInCurrentBill = orderItemsToCreate.some((item: any) => item.productId === retProduct.id);
-          if (!isBilledInCurrentBill) {
-            const hasPastPurchase = await tx.orderItem.findFirst({
+          let sourceOrderId: string | null = null;
+          let attributedLorryId: string | null = null;
+
+          if (ret.sourceOrderId && typeof ret.sourceOrderId === 'string') {
+            const explicitSource = await tx.order.findFirst({
+              where: {
+                id: ret.sourceOrderId,
+                customerId: customer.id,
+                status: { not: 'CANCELLED' }
+              },
+              select: { id: true, lorryId: true }
+            });
+            if (explicitSource) {
+              sourceOrderId = explicitSource.id;
+              attributedLorryId = explicitSource.lorryId || null;
+            }
+          }
+
+          if (!sourceOrderId) {
+            const latestPurchase = await tx.orderItem.findFirst({
               where: {
                 productId: retProduct.id,
                 order: {
                   customerId: customer.id,
                   status: { not: 'CANCELLED' }
                 }
-              }
+              },
+              include: {
+                order: { select: { id: true, lorryId: true } }
+              },
+              orderBy: { order: { createdAt: 'desc' } }
             });
-            if (!hasPastPurchase) {
+            if (!latestPurchase && !isBilledInCurrentBill) {
               throw new Error(`Cannot collect return for "${retProduct.name}". This product has never been billed to customer ${customer.name}.`);
             }
+            if (latestPurchase) {
+              sourceOrderId = latestPurchase.orderId;
+              attributedLorryId = latestPurchase.order.lorryId || null;
+            } else {
+              attributedLorryId = lorryId || null;
+            }
           }
+
           const retUnitPrice = ret.unitPrice !== undefined && !isNaN(parseFloat(ret.unitPrice)) && parseFloat(ret.unitPrice) >= 0
             ? parseFloat(ret.unitPrice)
             : retProduct.unitPrice;
@@ -3074,6 +3141,8 @@ app.post('/api/lorries/:id/bills', async (req: Request, res: Response) => {
             unitPrice: retUnitPrice,
             total: lineTotal,
             returnType,
+            sourceOrderId,
+            attributedLorryId,
             reason: ret.reason?.trim() || (returnType === 'DAMAGE' ? 'Market return / Damaged / Expired' : 'Good condition return')
           });
 
@@ -3650,7 +3719,11 @@ app.get('/api/customers/:id/billed-products', async (req: Request, res: Response
       },
       include: {
         product: true,
-        order: true
+        order: {
+          include: {
+            lorry: true
+          }
+        }
       },
       orderBy: { order: { createdAt: 'desc' } }
     });
@@ -3658,17 +3731,33 @@ app.get('/api/customers/:id/billed-products', async (req: Request, res: Response
     const productMap = new Map<string, any>();
     for (const item of orderItems) {
       if (!item.product) continue;
+      const sourceEntry = {
+        orderId: item.orderId,
+        orderNumber: item.order.orderNumber,
+        paperBillNumber: item.order.paperBillNumber,
+        lorryId: item.order.lorryId,
+        vehicleNumber: item.order.lorry?.vehicleNumber || null,
+        driverName: item.order.lorry?.driverName || null,
+        unitPrice: item.unitPrice,
+        quantity: item.quantity,
+        createdAt: item.order.createdAt
+      };
+
       if (!productMap.has(item.productId)) {
         productMap.set(item.productId, {
           ...item.product,
           lastBilledPrice: item.unitPrice,
           lastBilledAt: item.order.createdAt,
           lastOrderNumber: item.order.paperBillNumber || item.order.orderNumber,
-          totalPurchasedQty: item.quantity
+          totalPurchasedQty: item.quantity,
+          sourceOrders: [sourceEntry]
         });
       } else {
         const existing = productMap.get(item.productId);
         existing.totalPurchasedQty += item.quantity;
+        if (!existing.sourceOrders.some((so: any) => so.orderId === item.orderId)) {
+          existing.sourceOrders.push(sourceEntry);
+        }
       }
     }
 
@@ -4545,22 +4634,52 @@ app.post('/api/orders', async (req: Request, res: Response) => {
 
           const retProduct = await tx.product.findUniqueOrThrow({ where: { id: ret.productId } });
 
-          // Business Rule: Customer can only return products they were billed for
+          // Business Rule: Customer can only return products they were billed for,
+          // and return value reduces the original billed rep's sales value.
           const isBilledInCurrentBill = orderItemsToCreate.some((item: any) => item.productId === retProduct.id);
-          if (!isBilledInCurrentBill) {
-            const hasPastPurchase = await tx.orderItem.findFirst({
+          let sourceOrderId: string | null = null;
+          let attributedLorryId: string | null = null;
+
+          if (ret.sourceOrderId && typeof ret.sourceOrderId === 'string') {
+            const explicitSource = await tx.order.findFirst({
+              where: {
+                id: ret.sourceOrderId,
+                customerId: customer.id,
+                status: { not: 'CANCELLED' }
+              },
+              select: { id: true, lorryId: true }
+            });
+            if (explicitSource) {
+              sourceOrderId = explicitSource.id;
+              attributedLorryId = explicitSource.lorryId || null;
+            }
+          }
+
+          if (!sourceOrderId) {
+            const latestPurchase = await tx.orderItem.findFirst({
               where: {
                 productId: retProduct.id,
                 order: {
                   customerId: customer.id,
                   status: { not: 'CANCELLED' }
                 }
-              }
+              },
+              include: {
+                order: { select: { id: true, lorryId: true } }
+              },
+              orderBy: { order: { createdAt: 'desc' } }
             });
-            if (!hasPastPurchase) {
+            if (!latestPurchase && !isBilledInCurrentBill) {
               throw new Error(`Cannot collect return for "${retProduct.name}". This product has never been billed to customer ${customer.name}.`);
             }
+            if (latestPurchase) {
+              sourceOrderId = latestPurchase.orderId;
+              attributedLorryId = latestPurchase.order.lorryId || null;
+            } else {
+              attributedLorryId = req.body.lorryId || null;
+            }
           }
+
           const retUnitPrice = ret.unitPrice !== undefined && !isNaN(parseFloat(ret.unitPrice)) && parseFloat(ret.unitPrice) >= 0
             ? parseFloat(ret.unitPrice)
             : retProduct.unitPrice;
@@ -4574,6 +4693,8 @@ app.post('/api/orders', async (req: Request, res: Response) => {
             unitPrice: retUnitPrice,
             total: retTotal,
             returnType,
+            sourceOrderId,
+            attributedLorryId,
             reason: ret.reason?.trim() || (returnType === 'DAMAGE' ? 'Market return / Damaged / Expired' : 'Good condition return')
           });
 
@@ -5026,22 +5147,52 @@ app.get('/api/reports/dashboard-stats', async (req: Request, res: Response) => {
     // Sales Reps live performance breakdown
 
     const startOfMonth = new Date(new Date().getFullYear(), new Date().getMonth(), 1);
-    const mtdOrders = await prisma.order.findMany({
-      where: {
-        createdAt: { gte: startOfMonth },
-        status: { not: 'CANCELLED' }
-      },
-      select: {
-        id: true,
-        lorryId: true,
-        netTotal: true
-      }
-    });
+    const [mtdOrders, periodReturns, mtdReturns] = await Promise.all([
+      prisma.order.findMany({
+        where: {
+          createdAt: { gte: startOfMonth },
+          status: { not: 'CANCELLED' }
+        },
+        select: {
+          id: true,
+          lorryId: true,
+          subtotal: true,
+          discountAmount: true,
+          netTotal: true
+        }
+      }),
+      prisma.orderReturn.findMany({
+        where: {
+          createdAt: { gte: startDate, lte: endDate },
+          order: { status: { not: 'CANCELLED' } }
+        },
+        select: {
+          total: true,
+          attributedLorryId: true,
+          order: { select: { lorryId: true } }
+        }
+      }),
+      prisma.orderReturn.findMany({
+        where: {
+          createdAt: { gte: startOfMonth },
+          order: { status: { not: 'CANCELLED' } }
+        },
+        select: {
+          total: true,
+          attributedLorryId: true,
+          order: { select: { lorryId: true } }
+        }
+      })
+    ]);
 
     const repLiveStatus = (reps as any[]).map((r: any) => {
       const repOrdersToday = validOrders.filter((o: any) => o.lorryId === r.lorryId);
       const repPaymentsToday = (customerPaymentsPeriod || []).filter((p: any) => p.lorryId === r.lorryId);
-      const todaySales = repOrdersToday.reduce((acc: number, o: any) => acc + o.netTotal, 0);
+      const grossTodaySales = repOrdersToday.reduce((acc: number, o: any) => acc + Math.max(0, (o.subtotal || 0) - (o.discountAmount || 0)), 0);
+      const todayReturnsDeducted = (periodReturns as any[])
+        .filter((ret: any) => (ret.attributedLorryId || ret.order?.lorryId) === r.lorryId)
+        .reduce((acc: number, ret: any) => acc + (ret.total || 0), 0);
+      const todaySales = Math.max(0, grossTodaySales - todayReturnsDeducted);
       const orderCash = repOrdersToday.reduce((acc: number, o: any) => acc + Math.min(o.netTotal, o.cashReceived || 0), 0);
       const directCash = repPaymentsToday
         .filter((p: any) => p.paymentMethod === 'CASH' || !p.paymentMethod)
@@ -5056,7 +5207,11 @@ app.get('/api/reports/dashboard-stats', async (req: Request, res: Response) => {
       const todayBillsCount = repOrdersToday.length;
 
       const repMtdOrders = (mtdOrders as any[]).filter((o: any) => o.lorryId === r.lorryId);
-      const monthToDateSales = repMtdOrders.reduce((acc: number, o: any) => acc + o.netTotal, 0);
+      const grossMtdSales = repMtdOrders.reduce((acc: number, o: any) => acc + Math.max(0, (o.subtotal || 0) - (o.discountAmount || 0)), 0);
+      const mtdReturnsDeducted = (mtdReturns as any[])
+        .filter((ret: any) => (ret.attributedLorryId || ret.order?.lorryId) === r.lorryId)
+        .reduce((acc: number, ret: any) => acc + (ret.total || 0), 0);
+      const monthToDateSales = Math.max(0, grossMtdSales - mtdReturnsDeducted);
 
       const dailyTarget = r.dailyTarget || 20000;
       const monthlyTarget = r.monthlyTarget || 500000;
@@ -5431,7 +5586,7 @@ app.get('/api/reports/rep-performance', async (req: Request, res: Response) => {
 
     const startOfMonth = new Date(new Date().getFullYear(), new Date().getMonth(), 1);
 
-    const [reps, ordersInPeriod, mtdOrders, customersInPeriod] = await Promise.all([
+    const [reps, ordersInPeriod, mtdOrders, customersInPeriod, periodReturns, mtdReturns] = await Promise.all([
       prisma.user.findMany({
         where: { role: 'REP' },
         include: {
@@ -5455,6 +5610,8 @@ app.get('/api/reports/rep-performance', async (req: Request, res: Response) => {
         select: {
           id: true,
           lorryId: true,
+          subtotal: true,
+          discountAmount: true,
           netTotal: true
         }
       }),
@@ -5469,15 +5626,41 @@ app.get('/api/reports/rep-performance', async (req: Request, res: Response) => {
           id: true,
           routeId: true
         }
+      }),
+      prisma.orderReturn.findMany({
+        where: {
+          ...(from || to ? { createdAt: orderWhere.createdAt } : {}),
+          order: { status: { not: 'CANCELLED' } }
+        },
+        select: {
+          total: true,
+          attributedLorryId: true,
+          order: { select: { lorryId: true } }
+        }
+      }),
+      prisma.orderReturn.findMany({
+        where: {
+          createdAt: { gte: startOfMonth },
+          order: { status: { not: 'CANCELLED' } }
+        },
+        select: {
+          total: true,
+          attributedLorryId: true,
+          order: { select: { lorryId: true } }
+        }
       })
     ]);
 
     // Build Rep Summaries
     const repSummaries = reps.map(r => {
       const repOrders = ordersInPeriod.filter(o => o.lorryId === r.lorryId);
-      const periodSales = repOrders.reduce((sum, o) => sum + (o.netTotal || 0), 0);
+      const periodGrossSales = repOrders.reduce((sum, o) => sum + Math.max(0, (o.subtotal || 0) - (o.discountAmount || 0)), 0);
+      const periodReturnsDeducted = periodReturns
+        .filter((ret: any) => (ret.attributedLorryId || ret.order?.lorryId) === r.lorryId)
+        .reduce((sum: number, ret: any) => sum + (ret.total || 0), 0);
+      const periodSales = Math.max(0, periodGrossSales - periodReturnsDeducted);
       const periodCash = repOrders.reduce((sum, o) => sum + Math.min(o.netTotal || 0, o.cashReceived || 0), 0);
-      const periodCredit = Math.max(0, periodSales - periodCash);
+      const periodCredit = Math.max(0, repOrders.reduce((sum, o) => sum + (o.netTotal || 0), 0) - periodCash);
       const cashRatio = periodSales > 0 ? (periodCash / periodSales) * 100 : 0;
       const ordersCount = repOrders.length;
 
@@ -5488,7 +5671,11 @@ app.get('/api/reports/rep-performance', async (req: Request, res: Response) => {
       const dailyAchievementPercentage = dailyTarget > 0 ? Math.round((periodSales / dailyTarget) * 100) : 0;
 
       const repMtdOrders = mtdOrders.filter(o => o.lorryId === r.lorryId);
-      const monthToDateSales = repMtdOrders.reduce((sum, o) => sum + (o.netTotal || 0), 0);
+      const grossMtdSales = repMtdOrders.reduce((sum, o) => sum + Math.max(0, (o.subtotal || 0) - (o.discountAmount || 0)), 0);
+      const mtdReturnsDeducted = mtdReturns
+        .filter((ret: any) => (ret.attributedLorryId || ret.order?.lorryId) === r.lorryId)
+        .reduce((sum: number, ret: any) => sum + (ret.total || 0), 0);
+      const monthToDateSales = Math.max(0, grossMtdSales - mtdReturnsDeducted);
       const monthlyAchievementPercentage = monthlyTarget > 0 ? Math.round((monthToDateSales / monthlyTarget) * 100) : 0;
 
       const newClientsCount = customersInPeriod.filter(c => c.routeId && c.routeId === r.lorry?.routeId).length;
@@ -5515,6 +5702,8 @@ app.get('/api/reports/rep-performance', async (req: Request, res: Response) => {
         monthlyTarget,
         targetNewClients,
         periodSales,
+        periodGrossSales,
+        periodReturnsDeducted,
         periodCash,
         periodCredit,
         cashRatio,

@@ -129,7 +129,7 @@ export const LorryService = {
     paperBillNumber?: string;
     customerId: string;
     items: { productId: string; quantity: number; freeQuantity?: number; unitPrice?: number }[];
-    returnItems?: { productId: string; quantity: number; unitPrice?: number; returnType: 'DAMAGE' | 'RESALE'; reason?: string }[];
+    returnItems?: { productId: string; quantity: number; unitPrice?: number; returnType: 'DAMAGE' | 'RESALE'; reason?: string; sourceOrderId?: string }[];
     paymentMethod: 'CASH' | 'PARTIAL' | 'CREDIT' | 'CHEQUE';
     cashReceived: number;
     discountAmount?: number;
@@ -212,7 +212,7 @@ export const OrderService = {
     walkInPhone?: string;
     paperBillNumber?: string;
     items: { productId: string; quantity: number; freeQuantity?: number; unitPrice?: number }[];
-    returnItems?: { productId: string; quantity: number; unitPrice?: number; returnType: 'DAMAGE' | 'RESALE'; reason?: string }[];
+    returnItems?: { productId: string; quantity: number; unitPrice?: number; returnType: 'DAMAGE' | 'RESALE'; reason?: string; sourceOrderId?: string }[];
     paymentStatus?: string;
     paymentMethod?: string;
     cashReceived?: number;

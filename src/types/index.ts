@@ -125,11 +125,24 @@ export interface Product {
   }[];
 }
 
+export interface BilledProductSourceOrder {
+  orderId: string;
+  orderNumber: string;
+  paperBillNumber?: string | null;
+  lorryId?: string | null;
+  vehicleNumber?: string | null;
+  driverName?: string | null;
+  unitPrice: number;
+  quantity: number;
+  createdAt: string;
+}
+
 export interface CustomerBilledProduct extends Product {
   lastBilledPrice: number;
   lastBilledAt?: string;
   lastOrderNumber?: string;
   totalPurchasedQty?: number;
+  sourceOrders?: BilledProductSourceOrder[];
 }
 
 export interface Supplier {
@@ -762,6 +775,8 @@ export interface RepTargetProgress {
   monthlyPercentage: number;
   dailyRemaining: number;
   monthlyRemaining: number;
+  todayReturnsDeducted?: number;
+  monthReturnsDeducted?: number;
   repName?: string;
   lorryVehicle?: string | null;
   routeName?: string | null;
@@ -782,6 +797,8 @@ export interface RepWiseSummary {
   monthlyTarget: number;
   targetNewClients: number;
   periodSales: number;
+  periodGrossSales?: number;
+  periodReturnsDeducted?: number;
   periodCash: number;
   periodCredit: number;
   cashRatio: number;

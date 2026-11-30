@@ -35,6 +35,8 @@ import {
   convertToInventoryBaseQty
 } from '../utils/weightUnits';
 import { useLiveRefresh } from '../hooks/useLiveRefresh';
+import { printReceiptElement } from '../utils/printHelper';
+import sunbakersLogo from '../assets/sunbakers-logo.png';
 
 interface RecipeRowItem {
   componentProductId: string;
@@ -69,6 +71,7 @@ export const Manufacturing: React.FC<ManufacturingProps> = ({ isActive }) => {
   const [isRecipeModalOpen, setIsRecipeModalOpen] = useState<boolean>(false);
   const [editingRecipe, setEditingRecipe] = useState<Recipe | null>(null);
   const [selectedRunDetail, setSelectedRunDetail] = useState<ProductionRun | null>(null);
+  const [batchPrintFormat, setBatchPrintFormat] = useState<'80mm' | 'a4'>('a4');
   const [isRawMaterialModalOpen, setIsRawMaterialModalOpen] = useState<boolean>(false);
   const [editingRawMaterial, setEditingRawMaterial] = useState<Product | null>(null);
 
@@ -2355,13 +2358,243 @@ export const Manufacturing: React.FC<ManufacturingProps> = ({ isActive }) => {
               </div>
             </div>
 
-            <div className="p-4 bg-slate-50 border-t border-slate-100 flex items-center justify-end">
-              <button
-                onClick={() => setSelectedRunDetail(null)}
-                className="px-4 py-2 bg-slate-200 hover:bg-slate-300 rounded-xl text-xs font-bold text-slate-700"
-              >
-                Close
-              </button>
+            <div className="p-4 bg-slate-50 border-t border-slate-100 flex flex-wrap items-center justify-between gap-2.5">
+              {/* Format Toggle: 80mm Thermal vs A4 */}
+              <div className="inline-flex items-center bg-slate-200/80 p-1 rounded-xl">
+                {(['80mm', 'a4'] as const).map((fmt) => (
+                  <button
+                    key={fmt}
+                    type="button"
+                    onClick={() => setBatchPrintFormat(fmt)}
+                    className={`px-3 py-1.5 rounded-lg text-xs font-bold transition cursor-pointer ${
+                      batchPrintFormat === fmt
+                        ? 'bg-white text-slate-900 shadow-2xs'
+                        : 'text-slate-600 hover:text-slate-900'
+                    }`}
+                  >
+                    {fmt === '80mm' ? '80mm Thermal' : 'A4 Sheet'}
+                  </button>
+                ))}
+              </div>
+
+              <div className="flex items-center gap-2 ml-auto">
+                <button
+                  type="button"
+                  onClick={() => setSelectedRunDetail(null)}
+                  className="px-4 py-2 bg-slate-200 hover:bg-slate-300 rounded-xl text-xs font-bold text-slate-700 cursor-pointer"
+                >
+                  Close
+                </button>
+                <button
+                  type="button"
+                  onClick={() =>
+                    printReceiptElement(
+                      'printable-batch-detail',
+                      batchPrintFormat,
+                      `Batch-${selectedRunDetail.batchNumber}`
+                    )
+                  }
+                  className="px-4 py-2 bg-[#0071E3] hover:bg-blue-600 active:scale-[0.98] text-white rounded-xl text-xs font-bold flex items-center gap-1.5 shadow-xs transition cursor-pointer"
+                >
+                  <Printer className="w-3.5 h-3.5" />
+                  <span>Print {batchPrintFormat === '80mm' ? '80mm' : 'A4'}</span>
+                </button>
+              </div>
+            </div>
+
+            {/* Dedicated Off-Screen Printable Layout (80mm Thermal & A4) */}
+            <div className="fixed -left-[9999px] top-0 pointer-events-none" aria-hidden="true">
+              {batchPrintFormat === '80mm' ? (
+                <div
+                  id="printable-batch-detail"
+                  className="receipt-80mm w-[300px] bg-white p-2 text-black font-mono text-[12px] leading-snug font-bold"
+                >
+                  <div className="text-center pb-1.5">
+                    <div className="flex justify-center mb-1">
+                      <img src={sunbakersLogo} alt="SunBakers" className="w-12 h-12 object-contain rounded-full" />
+                    </div>
+                    <div className="text-sm font-black uppercase">SUNBAKERS DISTRIBUTORS</div>
+                    <div className="text-[10px]">Production Batch Summary</div>
+                  </div>
+                  <div className="border-t-2 border-black my-1" />
+                  <div className="text-center font-black text-xs py-0.5">
+                    *** BATCH PRODUCTION SHEET ***
+                  </div>
+                  <div className="border-t-2 border-black border-dashed my-1" />
+                  <div className="space-y-0.5 text-[11px]">
+                    <div className="flex justify-between">
+                      <span>Batch #:</span>
+                      <span className="font-black">{selectedRunDetail.batchNumber}</span>
+                    </div>
+                    <div className="flex justify-between">
+                      <span>Status:</span>
+                      <span>{selectedRunDetail.status}</span>
+                    </div>
+                    <div className="flex justify-between">
+                      <span>Product:</span>
+                      <span className="font-black">{selectedRunDetail.recipe?.product?.name}</span>
+                    </div>
+                    <div className="flex justify-between">
+                      <span>Date:</span>
+                      <span>{new Date(selectedRunDetail.createdAt).toLocaleString()}</span>
+                    </div>
+                  </div>
+                  <div className="border-t-2 border-black border-dashed my-1.5" />
+                  <div className="space-y-0.5 text-[11px]">
+                    <div className="flex justify-between font-black">
+                      <span>Output Manufactured:</span>
+                      <span>{selectedRunDetail.actualQuantity} Units</span>
+                    </div>
+                    <div className="flex justify-between font-black">
+                      <span>Calculated Unit Cost:</span>
+                      <span>{formatMoney(selectedRunDetail.unitCost)}</span>
+                    </div>
+                    <div className="flex justify-between">
+                      <span>Raw Materials Cost:</span>
+                      <span>{formatMoney(selectedRunDetail.totalRawMaterialCost)}</span>
+                    </div>
+                    <div className="flex justify-between">
+                      <span>Overhead Cost:</span>
+                      <span>{formatMoney(selectedRunDetail.overheadCost)}</span>
+                    </div>
+                    <div className="flex justify-between font-black border-t border-black pt-0.5 mt-0.5">
+                      <span>Total Batch Cost:</span>
+                      <span>
+                        {formatMoney((selectedRunDetail.totalRawMaterialCost || 0) + (selectedRunDetail.overheadCost || 0))}
+                      </span>
+                    </div>
+                  </div>
+                  <div className="border-t-2 border-black my-1.5" />
+                  <div className="text-[10px] font-black uppercase mb-1">
+                    RAW MATERIALS CONSUMED:
+                  </div>
+                  <div className="space-y-1 text-[11px]">
+                    {selectedRunDetail.items?.map((item) => (
+                      <div key={item.id} className="border-b border-black border-dotted pb-1">
+                        <div className="flex justify-between font-black">
+                          <span>{item.product?.name}</span>
+                          <span>{formatMoney(item.lineCost)}</span>
+                        </div>
+                        <div className="flex justify-between text-[10px]">
+                          <span>{formatMoney(item.unitCost)} / {item.product?.unit}</span>
+                          <span>{formatIngredientQty(item.actualQuantity, item.product?.unit)}</span>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                  <div className="text-center text-[10px] mt-2 pt-1 border-t border-black">
+                    Printed on {new Date().toLocaleString()}
+                  </div>
+                </div>
+              ) : (
+                <div
+                  id="printable-batch-detail"
+                  className="w-[740px] bg-white p-8 text-slate-900 font-sans text-xs space-y-5"
+                >
+                  {/* A4 Header */}
+                  <div className="flex items-center justify-between border-b-2 border-slate-900 pb-4">
+                    <div className="flex items-center gap-3">
+                      <img src={sunbakersLogo} alt="SunBakers" className="w-12 h-12 object-contain rounded-full border border-slate-200" />
+                      <div>
+                        <h1 className="text-lg font-black uppercase tracking-tight text-slate-900">
+                          SunBakers Distributors
+                        </h1>
+                        <p className="text-xs text-slate-500 font-semibold">
+                          Manufacturing &amp; Production Batch Report
+                        </p>
+                      </div>
+                    </div>
+                    <div className="text-right">
+                      <div className="font-mono text-sm font-black text-blue-700">
+                        {selectedRunDetail.batchNumber}
+                      </div>
+                      <div className="text-[11px] font-bold text-emerald-700 uppercase">
+                        Status: {selectedRunDetail.status}
+                      </div>
+                      <div className="text-[11px] text-slate-500">
+                        {new Date(selectedRunDetail.createdAt).toLocaleString()}
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* Product & Cost Summary */}
+                  <div>
+                    <div className="text-[11px] font-bold uppercase tracking-wider text-slate-400 mb-1">
+                      Manufactured Product
+                    </div>
+                    <div className="text-base font-bold text-slate-900 mb-3">
+                      {selectedRunDetail.recipe?.product?.name}
+                    </div>
+                    <div className="grid grid-cols-5 gap-3 p-4 bg-slate-50 border border-slate-200 rounded-xl">
+                      <div>
+                        <span className="text-[10px] font-bold text-slate-400 uppercase block">Output</span>
+                        <span className="text-sm font-black font-mono text-emerald-700">
+                          {selectedRunDetail.actualQuantity} Units
+                        </span>
+                      </div>
+                      <div>
+                        <span className="text-[10px] font-bold text-slate-400 uppercase block">Unit Cost</span>
+                        <span className="text-sm font-black font-mono text-slate-900">
+                          {formatMoney(selectedRunDetail.unitCost)}
+                        </span>
+                      </div>
+                      <div>
+                        <span className="text-[10px] font-bold text-slate-400 uppercase block">Raw Materials</span>
+                        <span className="text-sm font-bold font-mono text-slate-800">
+                          {formatMoney(selectedRunDetail.totalRawMaterialCost)}
+                        </span>
+                      </div>
+                      <div>
+                        <span className="text-[10px] font-bold text-slate-400 uppercase block">Overhead</span>
+                        <span className="text-sm font-bold font-mono text-slate-800">
+                          {formatMoney(selectedRunDetail.overheadCost)}
+                        </span>
+                      </div>
+                      <div>
+                        <span className="text-[10px] font-bold text-slate-400 uppercase block">Total Cost</span>
+                        <span className="text-sm font-black font-mono text-slate-900">
+                          {formatMoney((selectedRunDetail.totalRawMaterialCost || 0) + (selectedRunDetail.overheadCost || 0))}
+                        </span>
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* Raw Materials Table */}
+                  <div>
+                    <h3 className="text-xs font-bold uppercase tracking-wider text-slate-700 mb-2">
+                      Raw Materials Consumed in This Batch
+                    </h3>
+                    <table className="w-full border-collapse text-xs border border-slate-200">
+                      <thead>
+                        <tr className="bg-slate-100 text-slate-600 text-[10px] font-bold uppercase border-b border-slate-200">
+                          <th className="p-2.5 text-left">#</th>
+                          <th className="p-2.5 text-left">Raw Material</th>
+                          <th className="p-2.5 text-right">Unit Rate</th>
+                          <th className="p-2.5 text-right">Qty Consumed</th>
+                          <th className="p-2.5 text-right">Line Cost</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-200">
+                        {selectedRunDetail.items?.map((item, idx) => (
+                          <tr key={item.id}>
+                            <td className="p-2.5 font-mono text-slate-500">{idx + 1}</td>
+                            <td className="p-2.5 font-bold text-slate-900">{item.product?.name}</td>
+                            <td className="p-2.5 text-right font-mono text-slate-600">
+                              {formatMoney(item.unitCost)} / {item.product?.unit}
+                            </td>
+                            <td className="p-2.5 text-right font-mono font-bold text-slate-900">
+                              {formatIngredientQty(item.actualQuantity, item.product?.unit)}
+                            </td>
+                            <td className="p-2.5 text-right font-mono font-bold text-slate-900">
+                              {formatMoney(item.lineCost)}
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+              )}
             </div>
           </div>
         </div>

@@ -36,6 +36,8 @@ export interface DirectReturnLine {
   returnType: 'DAMAGE' | 'RESALE';
   reason: string;
   total: number;
+  sourceOrderId?: string;
+  sourceOrderLabel?: string;
 }
 
 interface RepDirectReturnModalProps {
@@ -79,6 +81,7 @@ export const RepDirectReturnModal: React.FC<RepDirectReturnModalProps> = ({
 
   // Item Form State
   const [selectedProductId, setSelectedProductId] = useState<string>('');
+  const [selectedSourceOrderId, setSelectedSourceOrderId] = useState<string>('');
   const [productSearch, setProductSearch] = useState<string>('');
   const [quantity, setQuantity] = useState<number>(1);
   const [unitPrice, setUnitPrice] = useState<string>('');
@@ -164,13 +167,19 @@ export const RepDirectReturnModal: React.FC<RepDirectReturnModalProps> = ({
     };
   }, [isOpen, activeCustomer?.id]);
 
-  // Set default unit price when selected product changes (using last billed price if available)
+  // Set default unit price & source bill when selected product changes
   useEffect(() => {
     if (selectedProductId) {
       const p = billedProducts.find(prod => prod.id === selectedProductId);
       if (p) {
-        setUnitPrice((p.lastBilledPrice ?? p.unitPrice).toString());
+        const firstSource = p.sourceOrders?.[0];
+        setSelectedSourceOrderId(firstSource?.orderId || '');
+        setUnitPrice((firstSource?.unitPrice ?? p.lastBilledPrice ?? p.unitPrice).toString());
+      } else {
+        setSelectedSourceOrderId('');
       }
+    } else {
+      setSelectedSourceOrderId('');
     }
   }, [selectedProductId, billedProducts]);
 
@@ -229,6 +238,7 @@ export const RepDirectReturnModal: React.FC<RepDirectReturnModalProps> = ({
     const qty = Math.max(1, parseInt(quantity.toString(), 10) || 1);
     const parsedPrice = parseFloat(unitPrice) >= 0 ? parseFloat(unitPrice) : selectedProduct.unitPrice;
     const finalReason = customReason.trim() || reason;
+    const sourceOrd = selectedProduct.sourceOrders?.find(s => s.orderId === selectedSourceOrderId) || selectedProduct.sourceOrders?.[0];
 
     const newLine: DirectReturnLine = {
       productId: selectedProduct.id,
@@ -239,7 +249,11 @@ export const RepDirectReturnModal: React.FC<RepDirectReturnModalProps> = ({
       unitPrice: parsedPrice,
       returnType,
       reason: finalReason,
-      total: qty * parsedPrice
+      total: qty * parsedPrice,
+      sourceOrderId: sourceOrd?.orderId,
+      sourceOrderLabel: sourceOrd
+        ? `${sourceOrd.paperBillNumber || sourceOrd.orderNumber}${sourceOrd.vehicleNumber ? ` • ${sourceOrd.vehicleNumber}` : ''}`
+        : undefined
     };
 
     setReturnLines(prev => [...prev, newLine]);
@@ -286,7 +300,8 @@ export const RepDirectReturnModal: React.FC<RepDirectReturnModalProps> = ({
         quantity: line.quantity,
         unitPrice: line.unitPrice,
         returnType: line.returnType,
-        reason: line.reason
+        reason: line.reason,
+        sourceOrderId: line.sourceOrderId
       }));
 
       const orderNumber = generateUniqueOrderNumber(lorry?.vehicleNumber || 'RET');
@@ -516,6 +531,46 @@ export const RepDirectReturnModal: React.FC<RepDirectReturnModalProps> = ({
                   ))}
                 </select>
               </div>
+
+              {/* Source Bill Attribution (Ultra-Clean Pill / Selector) */}
+              {selectedProduct?.sourceOrders && selectedProduct.sourceOrders.length > 0 && (
+                <div className="p-2.5 bg-slate-50 border border-slate-200/80 rounded-xl space-y-1">
+                  <div className="flex items-center justify-between">
+                    <span className="text-[10px] font-bold text-slate-500 uppercase tracking-wider">
+                      Deducts From Billed Rep
+                    </span>
+                    <span className="text-[10px] font-semibold text-slate-400">
+                      {selectedProduct.sourceOrders.length === 1 ? 'Auto-matched' : `${selectedProduct.sourceOrders.length} bills`}
+                    </span>
+                  </div>
+                  {selectedProduct.sourceOrders.length === 1 ? (
+                    <div className="text-xs font-bold text-slate-800 flex items-center justify-between">
+                      <span className="font-mono">
+                        #{selectedProduct.sourceOrders[0].paperBillNumber || selectedProduct.sourceOrders[0].orderNumber}
+                      </span>
+                      <span className="text-[11px] font-semibold text-amber-700 bg-amber-50 px-2 py-0.5 rounded-md border border-amber-200/70">
+                        {selectedProduct.sourceOrders[0].vehicleNumber || selectedProduct.sourceOrders[0].driverName || 'Office'}
+                      </span>
+                    </div>
+                  ) : (
+                    <select
+                      value={selectedSourceOrderId}
+                      onChange={e => {
+                        setSelectedSourceOrderId(e.target.value);
+                        const match = selectedProduct.sourceOrders?.find(s => s.orderId === e.target.value);
+                        if (match) setUnitPrice(match.unitPrice.toString());
+                      }}
+                      className="w-full bg-white border border-slate-200 rounded-lg px-2.5 py-1.5 text-xs font-semibold text-slate-800 focus:outline-none focus:ring-1 focus:ring-amber-500"
+                    >
+                      {selectedProduct.sourceOrders.map(so => (
+                        <option key={so.orderId} value={so.orderId}>
+                          #{so.paperBillNumber || so.orderNumber} • {so.vehicleNumber || 'Office'} • {new Date(so.createdAt).toLocaleDateString()} ({formatMoney(so.unitPrice)})
+                        </option>
+                      ))}
+                    </select>
+                  )}
+                </div>
+              )}
 
             {/* Return Type Toggle: Damage vs Resale */}
             <div className="space-y-1.5">

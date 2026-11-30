@@ -228,20 +228,24 @@ model OrderItem {
 }
 
 model OrderReturn {
-  id         String   @id @default(uuid())
-  orderId    String
-  order      Order    @relation(fields: [orderId], references: [id], onDelete: Cascade)
-  productId  String
-  product    Product  @relation(fields: [productId], references: [id])
-  quantity   Int // Returned quantity
-  unitPrice  Float // Credit rate per unit
-  total      Float // Line total (quantity * unitPrice)
-  returnType String   @default("DAMAGE") // "DAMAGE" (market return/expired) or "RESALE" (good condition)
-  reason     String? // Return reason description
-  createdAt  DateTime @default(now())
+  id                String   @id @default(uuid())
+  orderId           String
+  order             Order    @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  productId         String
+  product           Product  @relation(fields: [productId], references: [id])
+  quantity          Int // Returned quantity
+  unitPrice         Float // Credit rate per unit
+  total             Float // Line total (quantity * unitPrice)
+  returnType        String   @default("DAMAGE") // "DAMAGE" (market return/expired) or "RESALE" (good condition)
+  reason            String? // Return reason description
+  sourceOrderId     String? // Original bill ID where the returned product was sold
+  attributedLorryId String? // Original billed lorry/rep ID whose sales value is reduced
+  createdAt         DateTime @default(now())
 
   @@index([orderId])
   @@index([productId])
+  @@index([sourceOrderId])
+  @@index([attributedLorryId])
 }
 
 // --------------------------------------------------------
