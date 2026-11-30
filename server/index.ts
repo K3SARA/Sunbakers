@@ -363,13 +363,29 @@ app.post('/api/users', async (req: Request, res: Response) => {
   }
 });
 
-// Update user / reset password / update sales targets
+// Update user / edit username / reset password / update sales targets
 app.put('/api/users/:id', async (req: Request, res: Response) => {
   try {
     const { id } = req.params;
-    const { password, fullName, role, phone, lorryId, status, monthlyTarget, dailyTarget, targetNewClients } = req.body;
+    const { username, password, fullName, role, phone, lorryId, status, monthlyTarget, dailyTarget, targetNewClients } = req.body;
 
     const data: any = {};
+    if (username !== undefined) {
+      const cleanUsername = String(username).trim().toLowerCase();
+      if (!cleanUsername) {
+        return res.status(400).json({ error: 'Username cannot be empty' });
+      }
+      const conflict = await prisma.user.findFirst({
+        where: {
+          username: cleanUsername,
+          id: { not: id }
+        }
+      });
+      if (conflict) {
+        return res.status(400).json({ error: 'Username already taken' });
+      }
+      data.username = cleanUsername;
+    }
     if (password) data.password = String(password).trim();
     if (fullName) data.fullName = String(fullName).trim();
     if (role) data.role = role === 'ADMIN' ? 'ADMIN' : 'REP';

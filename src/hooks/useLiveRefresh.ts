@@ -21,7 +21,7 @@ export function useLiveRefresh(
   refreshFn: () => void | Promise<any>,
   options: LiveRefreshOptions = {}
 ) {
-  const { isActive = true, refreshOnFocus = true, pollInterval } = options;
+  const { isActive = true, refreshOnFocus = true, pollInterval = 20000 } = options;
   const fnRef = useRef(refreshFn);
   fnRef.current = refreshFn;
 
@@ -63,7 +63,7 @@ export function useLiveRefresh(
     };
   }, [isActive]);
 
-  // 3. Refresh when the app window gains focus
+  // 3. Refresh when the app window gains focus or resumes from Android background
   useEffect(() => {
     if (!refreshOnFocus) return;
 
@@ -77,9 +77,23 @@ export function useLiveRefresh(
       }
     };
 
+    const handleVisibilityChange = () => {
+      if (isActive && document.visibilityState === 'visible') {
+        try {
+          fnRef.current();
+        } catch (err) {
+          console.warn('Error during visibility refresh', err);
+        }
+      }
+    };
+
     window.addEventListener('focus', handleFocus);
+    document.addEventListener('visibilitychange', handleVisibilityChange);
+    document.addEventListener('resume', handleFocus);
     return () => {
       window.removeEventListener('focus', handleFocus);
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
+      document.removeEventListener('resume', handleFocus);
     };
   }, [isActive, refreshOnFocus]);
 

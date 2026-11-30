@@ -67,6 +67,14 @@ const api = axios.create({
   }
 });
 
+// Prevent Android WebView / HTTP caches from serving stale GET stock/order responses
+api.interceptors.request.use((config) => {
+  if ((config.method || 'get').toLowerCase() === 'get') {
+    config.params = { ...(config.params || {}), _t: Date.now() };
+  }
+  return config;
+});
+
 // Broadcast any database mutation in real-time across all active app views
 api.interceptors.response.use(
   (response) => {

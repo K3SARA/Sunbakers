@@ -166,6 +166,7 @@ export const RepBilling: React.FC<RepBillingProps> = ({
   const [isOnline, setIsOnline] = useState<boolean>(() => typeof navigator !== 'undefined' ? navigator.onLine : true);
   const [pendingSyncCount, setPendingSyncCount] = useState<number>(() => OfflineQueue.count());
   const [isSyncing, setIsSyncing] = useState<boolean>(false);
+  const [isRefreshingLive, setIsRefreshingLive] = useState<boolean>(false);
 
   // Add Customer Modal State
   const [showAddCustomerModal, setShowAddCustomerModal] = useState<boolean>(false);
@@ -551,14 +552,16 @@ export const RepBilling: React.FC<RepBillingProps> = ({
   };
 
   useLiveRefresh(() => {
-    loadData();
+    if (OfflineQueue.count() === 0) {
+      loadData(true);
+    }
     loadTargets();
     loadFinishedBills();
     if (selectedLorryId) {
       loadRepExpenses(selectedLorryId);
       loadRepCollections(selectedLorryId);
     }
-  }, { isActive });
+  }, { isActive, pollInterval: 15000 });
 
   const syncOfflineQueue = async () => {
     if (isSyncing || (typeof navigator !== 'undefined' && !navigator.onLine)) return;
@@ -575,7 +578,7 @@ export const RepBilling: React.FC<RepBillingProps> = ({
       setPendingSyncCount(res.remainingCount);
       if (res.syncedCount > 0) {
         await Promise.all([
-          loadData(),
+          loadData(true),
           loadTargets(selectedLorryId || undefined),
           loadFinishedBills(selectedLorryId || undefined),
           loadRepExpenses(selectedLorryId || undefined),
@@ -636,9 +639,10 @@ export const RepBilling: React.FC<RepBillingProps> = ({
     }
   }, [selectedLorryId]);
 
-  const loadData = async () => {
+  const loadData = async (silent = false) => {
     try {
-      setLoading(true);
+      if (!silent) setLoading(true);
+      else setIsRefreshingLive(true);
       const [custList, prodList, lorryList] = await Promise.all([
         CustomerService.getAll(),
         ProductService.getAll(),
@@ -664,7 +668,7 @@ export const RepBilling: React.FC<RepBillingProps> = ({
         loadTargets();
       }
     } catch (err) {
-      if (isNetworkError(err)) {
+      if (isNetworkError(err) && !silent) {
         const cachedCusts = OfflineCache.load<Customer[]>('customers', []);
         const cachedProds = OfflineCache.load<Product[]>('products', []);
         const cachedLorries = OfflineCache.load<Lorry[]>('lorries', []);
@@ -676,11 +680,12 @@ export const RepBilling: React.FC<RepBillingProps> = ({
         } else if (cachedLorries.length > 0 && !selectedLorryId) {
           setSelectedLorryId(cachedLorries[0].id);
         }
-      } else {
+      } else if (!isNetworkError(err)) {
         console.error('Failed to load rep billing data', err);
       }
     } finally {
-      setLoading(false);
+      if (!silent) setLoading(false);
+      setIsRefreshingLive(false);
     }
   };
 
@@ -1500,6 +1505,21 @@ export const RepBilling: React.FC<RepBillingProps> = ({
               )}
             </button>
           )}
+
+          {/* Manual Live Refresh Button */}
+          <button
+            type="button"
+            onClick={() => {
+              loadData(true);
+              loadTargets();
+              loadFinishedBills();
+            }}
+            disabled={isRefreshingLive}
+            className="p-2 text-slate-500 hover:text-blue-600 hover:bg-blue-50 rounded-xl transition cursor-pointer"
+            title="Refresh live stock & bills"
+          >
+            <RefreshCw className={`w-4 h-4 ${isRefreshingLive ? 'animate-spin text-blue-600' : ''}`} />
+          </button>
 
           {/* Quick Cart Button */}
           <button

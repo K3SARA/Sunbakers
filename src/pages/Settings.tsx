@@ -168,6 +168,7 @@ export const Settings: React.FC<SettingsProps> = ({ isActive }) => {
       } else if (editingRep) {
         await AuthService.updateUser(editingRep.id, {
           fullName: repForm.fullName.trim(),
+          username: repForm.username.trim().toLowerCase(),
           phone: repForm.phone.trim() || undefined,
           lorryId: repForm.lorryId || undefined,
           status: repForm.status,
@@ -1376,11 +1377,10 @@ export const Settings: React.FC<SettingsProps> = ({ isActive }) => {
                   <input
                     type="text"
                     required
-                    disabled={!isNewRep}
                     placeholder="e.g. rep1"
                     value={repForm.username}
                     onChange={(e) => setRepForm({ ...repForm, username: e.target.value.toLowerCase().trim() })}
-                    className="w-full bg-slate-50 border border-slate-200 rounded-xl px-3.5 py-2 text-sm font-mono font-bold text-slate-900 disabled:bg-slate-100 disabled:text-slate-400 focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                    className="w-full bg-slate-50 border border-slate-200 rounded-xl px-3.5 py-2 text-sm font-mono font-bold text-slate-900 focus:outline-none focus:ring-2 focus:ring-indigo-500"
                   />
                 </div>
 
