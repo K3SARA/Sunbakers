@@ -3702,6 +3702,46 @@ app.put('/api/customers/:id', async (req: Request, res: Response) => {
   }
 });
 
+// Delete customer (with clean transactional cleanup of dependent orders/payments)
+app.delete('/api/customers/:id', async (req: Request, res: Response) => {
+  try {
+    const { id } = req.params;
+    const existing = await prisma.customer.findUnique({ where: { id } });
+    if (!existing) {
+      return res.status(404).json({ error: 'Customer not found' });
+    }
+    if (existing.code === 'WALK-IN') {
+      return res.status(400).json({ error: 'Cannot delete the Walk-in Counter customer.' });
+    }
+
+    await prisma.$transaction(async (tx) => {
+      const custOrders = await tx.order.findMany({ where: { customerId: id }, select: { id: true } });
+      const orderIds = custOrders.map(o => o.id);
+      const custPayments = await tx.customerPayment.findMany({ where: { customerId: id }, select: { id: true } });
+      const paymentIds = custPayments.map(p => p.id);
+
+      if (orderIds.length > 0 || paymentIds.length > 0) {
+        await tx.billPaymentAllocation.deleteMany({
+          where: {
+            OR: [
+              ...(orderIds.length > 0 ? [{ orderId: { in: orderIds } }] : []),
+              ...(paymentIds.length > 0 ? [{ paymentId: { in: paymentIds } }] : [])
+            ]
+          }
+        });
+      }
+
+      await tx.customerPayment.deleteMany({ where: { customerId: id } });
+      await tx.order.deleteMany({ where: { customerId: id } });
+      await tx.customer.delete({ where: { id } });
+    });
+
+    res.json({ success: true, message: `Client "${existing.name}" deleted successfully.` });
+  } catch (error: any) {
+    res.status(400).json({ error: error.message });
+  }
+});
+
 // Customer order history
 app.get('/api/customers/:id/orders', async (req: Request, res: Response) => {
   try {

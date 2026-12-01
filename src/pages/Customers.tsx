@@ -58,6 +58,11 @@ export const Customers: React.FC<CustomersProps> = ({ onViewInvoice: _onViewInvo
   const [successNotification, setSuccessNotification] = useState<string | null>(null);
   const [unassignedCount, setUnassignedCount] = useState<number>(0);
 
+  // Delete Confirmation Modal
+  const [deletingCustomer, setDeletingCustomer] = useState<Customer | null>(null);
+  const [isDeletingCustomer, setIsDeletingCustomer] = useState<boolean>(false);
+  const [deleteError, setDeleteError] = useState<string | null>(null);
+
   const loadData = async () => {
     try {
       const [custList, routeList, unassignedList] = await Promise.all([
@@ -94,6 +99,27 @@ export const Customers: React.FC<CustomersProps> = ({ onViewInvoice: _onViewInvo
   const openPaymentModal = (cust: Customer) => {
     setPaymentCustomer(cust);
     setIsPaymentModalOpen(true);
+  };
+
+  const handleConfirmDeleteCustomer = async () => {
+    if (!deletingCustomer) return;
+    try {
+      setIsDeletingCustomer(true);
+      setDeleteError(null);
+      await CustomerService.delete(deletingCustomer.id);
+      const deletedName = deletingCustomer.name;
+      setDeletingCustomer(null);
+      if (historyCustomer?.id === deletingCustomer.id) {
+        setHistoryCustomer(null);
+      }
+      setSuccessNotification(`Client "${deletedName}" has been deleted.`);
+      setTimeout(() => setSuccessNotification(null), 4000);
+      await loadData();
+    } catch (err: any) {
+      setDeleteError(err?.response?.data?.error || err?.message || 'Failed to delete client.');
+    } finally {
+      setIsDeletingCustomer(false);
+    }
   };
 
   const handlePaymentRecorded = async (payment: CustomerPayment) => {
@@ -349,13 +375,13 @@ export const Customers: React.FC<CustomersProps> = ({ onViewInvoice: _onViewInvo
               </div>
 
               {/* Card Footer with Balance Due & Quick Actions */}
-              <div className="border-t border-slate-100 mt-6 pt-4 flex items-center justify-between gap-2">
-                <div>
-                  <span className="text-[10px] uppercase font-bold text-slate-400 block tracking-wider">
+              <div className="border-t border-slate-100 mt-5 pt-3.5 flex flex-wrap items-center justify-between gap-2.5">
+                <div className="min-w-0">
+                  <span className="text-[10px] uppercase font-bold text-slate-400 block tracking-wider whitespace-nowrap">
                     Balance Due
                   </span>
                   <span
-                    className={`text-base font-bold font-mono ${
+                    className={`text-base font-bold font-mono whitespace-nowrap ${
                       hasDebt ? 'text-amber-600' : 'text-slate-900'
                     }`}
                   >
@@ -363,10 +389,10 @@ export const Customers: React.FC<CustomersProps> = ({ onViewInvoice: _onViewInvo
                   </span>
                 </div>
 
-                <div className="flex items-center gap-1.5">
+                <div className="flex items-center gap-1 shrink-0">
                   <button
                     onClick={() => openPaymentModal(c)}
-                    className={`px-3 py-1.5 rounded-xl text-xs font-bold flex items-center gap-1.5 transition active:scale-[0.98] ${
+                    className={`px-2.5 py-1.5 rounded-xl text-xs font-bold flex items-center gap-1 transition active:scale-[0.98] cursor-pointer ${
                       hasDebt
                         ? 'bg-emerald-600 hover:bg-emerald-700 text-white shadow-2xs'
                         : 'bg-emerald-50 text-emerald-700 hover:bg-emerald-100 border border-emerald-200/80'
@@ -379,7 +405,7 @@ export const Customers: React.FC<CustomersProps> = ({ onViewInvoice: _onViewInvo
 
                   <button
                     onClick={() => openHistory(c, 'ORDERS')}
-                    className="px-2.5 py-1.5 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-xl text-xs font-semibold flex items-center gap-1 transition"
+                    className="px-2.5 py-1.5 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-xl text-xs font-semibold flex items-center gap-1 transition cursor-pointer"
                     title="View History (Bills & Receipts)"
                   >
                     <Receipt className="w-3.5 h-3.5" />
@@ -388,11 +414,24 @@ export const Customers: React.FC<CustomersProps> = ({ onViewInvoice: _onViewInvo
 
                   <button
                     onClick={() => openEditModal(c)}
-                    className="p-1.5 text-slate-400 hover:text-slate-700 rounded-xl hover:bg-slate-100 transition"
+                    className="p-1.5 text-slate-400 hover:text-slate-700 rounded-xl hover:bg-slate-100 transition cursor-pointer"
                     title="Edit Client"
                   >
                     <Edit3 className="w-4 h-4" />
                   </button>
+
+                  {c.code !== 'WALK-IN' && (
+                    <button
+                      onClick={() => {
+                        setDeleteError(null);
+                        setDeletingCustomer(c);
+                      }}
+                      className="p-1.5 text-slate-400 hover:text-rose-600 rounded-xl hover:bg-rose-50 transition cursor-pointer"
+                      title="Delete Client"
+                    >
+                      <Trash2 className="w-4 h-4" />
+                    </button>
+                  )}
                 </div>
               </div>
             </div>
@@ -653,6 +692,63 @@ export const Customers: React.FC<CustomersProps> = ({ onViewInvoice: _onViewInvo
         customer={paymentCustomer || historyCustomer}
         onClose={() => setIsReceiptModalOpen(false)}
       />
+
+      {/* Delete Client "Are you sure?" Confirmation Modal */}
+      {deletingCustomer && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-xs animate-fadeIn">
+          <div className="bg-white w-full max-w-sm rounded-3xl shadow-2xl border border-slate-100 p-6 space-y-4">
+            <div className="flex items-start gap-3">
+              <div className="w-10 h-10 rounded-2xl bg-rose-50 text-rose-600 flex items-center justify-center shrink-0">
+                <AlertTriangle className="w-5 h-5" />
+              </div>
+              <div className="min-w-0 flex-1">
+                <h3 className="text-base font-bold text-slate-900">Delete Client?</h3>
+                <p className="text-xs text-slate-500 mt-1 leading-relaxed">
+                  Are you sure you want to permanently delete{' '}
+                  <strong className="text-slate-900">{deletingCustomer.name}</strong>{' '}
+                  <span className="font-mono text-[11px]">({deletingCustomer.code})</span>?
+                </p>
+              </div>
+            </div>
+
+            {((deletingCustomer.outstandingBalance || 0) > 0 || (deletingCustomer._count?.orders || 0) > 0) && (
+              <div className="p-3 bg-amber-50 border border-amber-200/80 rounded-2xl text-[11px] text-amber-900 space-y-0.5">
+                <span className="font-bold block">This client has existing records:</span>
+                <span>
+                  {deletingCustomer._count?.orders || 0} bills • Outstanding:{' '}
+                  <strong className="font-mono">{formatMoney(deletingCustomer.outstandingBalance || 0)}</strong>
+                </span>
+              </div>
+            )}
+
+            {deleteError && (
+              <div className="p-2.5 bg-rose-50 border border-rose-200 rounded-xl text-xs text-rose-700 font-medium">
+                {deleteError}
+              </div>
+            )}
+
+            <div className="flex items-center justify-end gap-2 pt-1">
+              <button
+                type="button"
+                onClick={() => setDeletingCustomer(null)}
+                disabled={isDeletingCustomer}
+                className="px-4 py-2 rounded-xl text-xs font-bold text-slate-600 bg-slate-100 hover:bg-slate-200 transition cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={handleConfirmDeleteCustomer}
+                disabled={isDeletingCustomer}
+                className="px-4 py-2 rounded-xl text-xs font-bold text-white bg-rose-600 hover:bg-rose-700 active:scale-[0.98] transition flex items-center gap-1.5 shadow-xs disabled:opacity-60 cursor-pointer"
+              >
+                <Trash2 className="w-3.5 h-3.5" />
+                <span>{isDeletingCustomer ? 'Deleting...' : 'Yes, Delete Client'}</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 };
