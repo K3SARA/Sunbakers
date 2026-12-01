@@ -408,7 +408,7 @@ export const BillEntry: React.FC<BillEntryProps> = ({ onViewInvoice, isActive = 
             const oldestDue = (firstBill.balanceAmount !== undefined && firstBill.balanceAmount > 0)
               ? firstBill.balanceAmount
               : Math.max(0, firstBill.netTotal - (firstBill.paidAmount || 0));
-            setSettlePreviousBill(true);
+            setSettlePreviousBill(false);
             setSettleAmount(oldestDue.toString());
           } else {
             setSettlePreviousBill(false);

@@ -70,9 +70,9 @@ export const CustomerModal: React.FC<CustomerModalProps> = ({
     setError(null);
   }, [customer, isOpen, defaultRouteId]);
 
-  if (!isOpen) return null;
-
   const submittingRef = useRef(false);
+
+  if (!isOpen) return null;
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();

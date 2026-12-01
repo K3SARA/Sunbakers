@@ -722,7 +722,7 @@ export const RepBilling: React.FC<RepBillingProps> = ({
             const first = bills[0];
             const due = (first.balanceAmount ?? 0) > 0 ? (first.balanceAmount ?? 0) : Math.max(0, first.netTotal - (first.paidAmount || 0));
             setSettlePrevAmount(due.toString());
-            setCollectPrevBill(true);
+            setCollectPrevBill(false);
           } else {
             setBillingMethod('NORMAL');
             setSettlePrevAmount('');
@@ -739,7 +739,7 @@ export const RepBilling: React.FC<RepBillingProps> = ({
             const first = cachedBills[0];
             const due = (first.balanceAmount ?? 0) > 0 ? (first.balanceAmount ?? 0) : Math.max(0, first.netTotal - (first.paidAmount || 0));
             setSettlePrevAmount(due.toString());
-            setCollectPrevBill(true);
+            setCollectPrevBill(false);
           } else {
             setBillingMethod('NORMAL');
             setSettlePrevAmount('');
