@@ -8372,6 +8372,26 @@ app.post('/api/rep-locations', async (req: Request, res: Response) => {
     const parsedAccuracy = accuracy !== undefined && accuracy !== null ? parseFloat(accuracy) : null;
     const timestamp = recordedAt ? new Date(recordedAt) : new Date();
 
+    const existingUser = await prisma.user.findUnique({
+      where: { id: userId },
+      select: { id: true }
+    });
+    if (!existingUser) {
+      return res.status(404).json({
+        error: 'Rep user record not found. Please log out and log in again.',
+        code: 'USER_NOT_FOUND'
+      });
+    }
+
+    let validLorryId: string | null = null;
+    if (lorryId) {
+      const existingLorry = await prisma.lorry.findUnique({
+        where: { id: lorryId },
+        select: { id: true }
+      });
+      validLorryId = existingLorry ? existingLorry.id : null;
+    }
+
     const [updatedUser, locRecord] = await prisma.$transaction([
       prisma.user.update({
         where: { id: userId },
@@ -8385,7 +8405,7 @@ app.post('/api/rep-locations', async (req: Request, res: Response) => {
       prisma.repLocation.create({
         data: {
           userId,
-          lorryId: lorryId || null,
+          lorryId: validLorryId,
           latitude: lat,
           longitude: lng,
           accuracy: parsedAccuracy,
