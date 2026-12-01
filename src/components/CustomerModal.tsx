@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { X, Check } from 'lucide-react';
 import { Customer, Route } from '../types';
 import { CustomerService, RouteService } from '../services/api';
@@ -72,8 +72,12 @@ export const CustomerModal: React.FC<CustomerModalProps> = ({
 
   if (!isOpen) return null;
 
+  const submittingRef = useRef(false);
+
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (submittingRef.current || loading) return;
+
     if (!formData.name || !formData.phone || !formData.deliveryAddress) {
       setError('Please provide Client Name, Phone, and Delivery Address.');
       return;
@@ -84,6 +88,7 @@ export const CustomerModal: React.FC<CustomerModalProps> = ({
       return;
     }
 
+    submittingRef.current = true;
     setLoading(true);
     setError(null);
 
@@ -119,6 +124,7 @@ export const CustomerModal: React.FC<CustomerModalProps> = ({
     } catch (err: any) {
       setError(err.response?.data?.error || 'Failed to save customer');
     } finally {
+      submittingRef.current = false;
       setLoading(false);
     }
   };

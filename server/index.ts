@@ -3635,15 +3635,46 @@ app.post('/api/customers', async (req: Request, res: Response) => {
       return res.status(400).json({ error: 'The selected route does not exist. Please select a valid route.' });
     }
 
-    const count = await prisma.customer.count();
-    const code = `CUST-${(count + 1).toString().padStart(3, '0')}`;
+    const trimmedName = name.trim();
+    const trimmedPhone = phone.trim();
+
+    // Prevent duplicate clients (e.g. double-tap on mobile APK or re-registering same shop)
+    const samePhoneCandidates = await prisma.customer.findMany({
+      where: { phone: trimmedPhone },
+      include: { route: true }
+    });
+    const duplicate = samePhoneCandidates.find(
+      c => c.name.trim().toLowerCase() === trimmedName.toLowerCase()
+    );
+    if (duplicate) {
+      const ageMs = Date.now() - new Date(duplicate.createdAt).getTime();
+      if (ageMs < 15000) {
+        // Idempotent return if accidental double-tap within 15s
+        return res.status(200).json(duplicate);
+      }
+      return res.status(400).json({
+        error: `Client "${duplicate.name}" (${duplicate.code}) with phone ${duplicate.phone} already exists.`
+      });
+    }
+
+    // Generate next unique CUST-XXX code safely (handles deleted clients without code collisions)
+    const existingCodes = await prisma.customer.findMany({
+      where: { code: { startsWith: 'CUST-' } },
+      select: { code: true }
+    });
+    let maxNum = 0;
+    for (const row of existingCodes) {
+      const num = parseInt(row.code.replace('CUST-', ''), 10);
+      if (!isNaN(num) && num > maxNum) maxNum = num;
+    }
+    const code = `CUST-${(maxNum + 1).toString().padStart(3, '0')}`;
 
     const customer = await prisma.customer.create({
       data: {
         code,
-        name: name.trim(),
+        name: trimmedName,
         companyName: companyName?.trim() || null,
-        phone: phone.trim(),
+        phone: trimmedPhone,
         deliveryAddress: deliveryAddress.trim(),
         city: city?.trim() || 'Local',
         routeId: trimmedRouteId,
