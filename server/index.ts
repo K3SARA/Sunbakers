@@ -5906,6 +5906,7 @@ app.get('/api/reports/route-sales', async (req: Request, res: Response) => {
           customerId: true,
           netTotal: true,
           cashReceived: true,
+          returnAmount: true,
           paymentMethod: true,
           paymentStatus: true
         }
@@ -5930,7 +5931,19 @@ app.get('/api/reports/route-sales', async (req: Request, res: Response) => {
       const cashBillsCount = routeOrders.filter(o => (o.cashReceived || 0) >= (o.netTotal || 0)).length;
       const creditBillsCount = routeOrders.filter(o => (o.cashReceived || 0) < (o.netTotal || 0)).length;
 
+      // Returns / damages collected in the period (value deducted from bills)
+      const totalReturns = routeOrders.reduce((acc, o) => acc + (o.returnAmount || 0), 0);
+      const returnBillsCount = routeOrders.filter(o => (o.returnAmount || 0) > 0).length;
+
+      // Current outstanding owed by this route's customers (not period-bound)
+      const totalOutstanding = r.customers.reduce((acc, c) => acc + Math.max(0, c.outstandingBalance || 0), 0);
+      const outstandingCustomersCount = r.customers.filter(c => (c.outstandingBalance || 0) > 0.009).length;
+
       return {
+        totalReturns,
+        returnBillsCount,
+        totalOutstanding,
+        outstandingCustomersCount,
         id: r.id,
         code: r.code,
         name: r.name,

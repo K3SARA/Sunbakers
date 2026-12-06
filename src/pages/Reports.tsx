@@ -19,8 +19,10 @@ import {
   ChevronRight,
   Loader2
 } from 'lucide-react';
-import { ReportService, CustomerService } from '../services/api';
-import { StockMovement, Customer, LorryPerformanceReport, RepPerformanceReport, VehicleReturnsReport } from '../types';
+import { ReportService, CustomerService, SettingsService } from '../services/api';
+import { printReceiptElement } from '../utils/printHelper';
+import { RouteRankingChart } from '../components/RouteRankingChart';
+import { StockMovement, Customer, LorryPerformanceReport, RepPerformanceReport, VehicleReturnsReport, SystemSettings } from '../types';
 import { useCurrency } from '../context/CurrencyContext';
 import { DateRangeFilter, DatePreset } from '../components/DateRangeFilter';
 import { ProfitAndLoss } from './ProfitAndLoss';
@@ -93,6 +95,22 @@ export const Reports: React.FC<ReportsProps> = ({ isActive }) => {
       })
     : outstandingCustomers;
   const outstandingTotal = outstandingCustomers.reduce((sum, c) => sum + (c.outstandingBalance || 0), 0);
+
+  const [companySettings, setCompanySettings] = useState<SystemSettings | null>(null);
+  useEffect(() => {
+    if (outstandingRoute && !companySettings) {
+      SettingsService.get().then(setCompanySettings).catch(() => {});
+    }
+  }, [outstandingRoute, companySettings]);
+
+  const handlePrintRouteOutstanding = () => {
+    if (!outstandingRoute) return;
+    printReceiptElement(
+      'route-outstanding-print',
+      'a4',
+      `Outstanding-${outstandingRoute.code || outstandingRoute.name}`
+    );
+  };
 
   useLiveRefresh(() => {
     loadActiveReport();
@@ -1348,9 +1366,48 @@ export const Reports: React.FC<ReportsProps> = ({ isActive }) => {
           const totalCashAll = routeSummaries.reduce((sum, r) => sum + (r.totalCash || 0), 0);
           const totalCreditAll = routeSummaries.reduce((sum, r) => sum + (r.totalCredit || 0), 0);
           const totalBillsAll = routeSummaries.reduce((sum, r) => sum + (r.totalBills || 0), 0);
+          const totalReturnsAll = routeSummaries.reduce((sum, r) => sum + (r.totalReturns || 0), 0);
+          const totalOutstandingAll = routeSummaries.reduce((sum, r) => sum + (r.totalOutstanding || 0), 0);
 
           return (
             <div className="space-y-6">
+              {/* Analytics: which routes carry the most returns and outstanding */}
+              <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 print:grid-cols-2">
+                <RouteRankingChart
+                  title="Returns by Route"
+                  subtitle={`Value of returned / damaged goods deducted from bills • ${getPresetLabel()}`}
+                  color="#257de0"
+                  formatValue={formatMoney}
+                  emptyText="No returns recorded in this period."
+                  data={routeSummaries.map((r) => ({
+                    id: r.id,
+                    label: r.name,
+                    code: r.code,
+                    value: r.totalReturns || 0,
+                    detail: `${r.returnBillsCount || 0} ${(r.returnBillsCount || 0) === 1 ? 'bill' : 'bills'} with returns`
+                  }))}
+                />
+                <RouteRankingChart
+                  title="Outstanding by Route"
+                  subtitle="Current unpaid customer balances (all periods)"
+                  color="#f47230"
+                  formatValue={formatMoney}
+                  emptyText="No customers have outstanding balances."
+                  data={routeSummaries.map((r) => ({
+                    id: r.id,
+                    label: r.name,
+                    code: r.code,
+                    value: r.totalOutstanding || 0,
+                    detail: `${r.outstandingCustomersCount || 0} of ${r.customerCount || 0} customers owing`
+                  }))}
+                  onBarClick={(id) => {
+                    const route = routeSummaries.find((r) => r.id === id);
+                    if (route) openRouteOutstanding(route);
+                  }}
+                  barClickHint="Click to view customers"
+                />
+              </div>
+
               {/* Route Summary Cards */}
               <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
                 {routeSummaries.map((route) => {
@@ -1493,6 +1550,8 @@ export const Reports: React.FC<ReportsProps> = ({ isActive }) => {
                         <th className="py-3 px-4 text-right">Total Net Sales</th>
                         <th className="py-3 px-4 text-right text-emerald-700">Cash Collected</th>
                         <th className="py-3 px-4 text-right text-amber-700">Credit Given</th>
+                        <th className="py-3 px-4 text-right">Returns</th>
+                        <th className="py-3 px-4 text-right">Outstanding</th>
                         <th className="py-3 px-4 text-center">Collection Status</th>
                       </tr>
                     </thead>
@@ -1519,6 +1578,12 @@ export const Reports: React.FC<ReportsProps> = ({ isActive }) => {
                             </td>
                             <td className="py-3 px-4 text-right font-mono font-bold text-amber-600 bg-amber-50/20">
                               {formatMoney(route.totalCredit)}
+                            </td>
+                            <td className="py-3 px-4 text-right font-mono text-slate-800">
+                              {formatMoney(route.totalReturns || 0)}
+                            </td>
+                            <td className="py-3 px-4 text-right font-mono font-bold text-slate-900">
+                              {formatMoney(route.totalOutstanding || 0)}
                             </td>
                             <td className="py-3 px-4 text-center">
                               <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
@@ -1554,6 +1619,12 @@ export const Reports: React.FC<ReportsProps> = ({ isActive }) => {
                         </td>
                         <td className="py-3.5 px-4 text-right font-mono text-amber-700 bg-amber-100/40">
                           {formatMoney(totalCreditAll)}
+                        </td>
+                        <td className="py-3.5 px-4 text-right font-mono text-slate-900">
+                          {formatMoney(totalReturnsAll)}
+                        </td>
+                        <td className="py-3.5 px-4 text-right font-mono text-slate-900">
+                          {formatMoney(totalOutstandingAll)}
                         </td>
                         <td className="py-3.5 px-4 text-center">
                           <span className="font-mono text-xs font-bold text-slate-700">
@@ -1769,14 +1840,89 @@ export const Reports: React.FC<ReportsProps> = ({ isActive }) => {
                 </div>
                 <p className="text-xs text-slate-500 mt-1">Customers with outstanding balances (current, all periods)</p>
               </div>
-              <button
-                type="button"
-                onClick={() => setOutstandingRoute(null)}
-                className="p-1.5 rounded-lg text-slate-500 hover:bg-slate-200 hover:text-slate-900 transition cursor-pointer"
-                title="Close"
-              >
-                <X className="w-5 h-5" />
-              </button>
+              <div className="flex items-center gap-1.5 shrink-0">
+                <button
+                  type="button"
+                  onClick={handlePrintRouteOutstanding}
+                  disabled={outstandingLoading || filteredOutstandingCustomers.length === 0}
+                  className="px-3 py-1.5 rounded-xl bg-blue-600 hover:bg-blue-700 disabled:bg-slate-300 disabled:cursor-not-allowed text-white text-xs font-bold flex items-center gap-1.5 transition cursor-pointer"
+                  title="Print outstanding customers list"
+                >
+                  <Printer className="w-4 h-4" />
+                  <span>Print</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setOutstandingRoute(null)}
+                  className="p-1.5 rounded-lg text-slate-500 hover:bg-slate-200 hover:text-slate-900 transition cursor-pointer"
+                  title="Close"
+                >
+                  <X className="w-5 h-5" />
+                </button>
+              </div>
+            </div>
+
+            {/* Printable sheet (hidden on screen; its contents are copied into the print document) */}
+            <div id="route-outstanding-print" className="hidden">
+              <div className="invoice-a4" style={{ fontFamily: 'Arial, sans-serif', color: '#000' }}>
+                <div style={{ textAlign: 'center', marginBottom: '10px' }}>
+                  <div style={{ fontSize: '18px', fontWeight: 800 }}>
+                    {companySettings?.companyName || 'sunbakers Distributors'}
+                  </div>
+                  <div style={{ fontSize: '15px', fontWeight: 700, marginTop: '4px' }}>
+                    Outstanding Customers — {outstandingRoute.name} ({outstandingRoute.code})
+                  </div>
+                  <div style={{ fontSize: '11px', marginTop: '2px' }}>
+                    Printed: {new Date().toLocaleString()}
+                    {outstandingSearch.trim() ? ` • Filter: "${outstandingSearch.trim()}"` : ''}
+                  </div>
+                </div>
+
+                <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '12px', fontWeight: 700, borderTop: '2px solid #000', borderBottom: '2px solid #000', padding: '6px 0', marginBottom: '8px' }}>
+                  <span>Customers owing: {filteredOutstandingCustomers.length} / {outstandingRoute.customerCount} outlets</span>
+                  <span>
+                    Total outstanding: {formatMoney(filteredOutstandingCustomers.reduce((s, c) => s + (c.outstandingBalance || 0), 0))}
+                  </span>
+                </div>
+
+                <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '11px' }}>
+                  <thead>
+                    <tr>
+                      {['#', 'Customer', 'Code', 'Shop / Address', 'Phone', 'Credit Limit', 'Outstanding'].map((h, i) => (
+                        <th
+                          key={h}
+                          style={{ borderBottom: '1px solid #000', padding: '4px', textAlign: i >= 5 ? 'right' : 'left', fontWeight: 800 }}
+                        >
+                          {h}
+                        </th>
+                      ))}
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {filteredOutstandingCustomers.map((c, idx) => {
+                      const overLimit = (c.creditLimit || 0) > 0 && (c.outstandingBalance || 0) > c.creditLimit;
+                      const cell = { borderBottom: '1px solid #ccc', padding: '4px', verticalAlign: 'top' as const };
+                      return (
+                        <tr key={c.id}>
+                          <td style={cell}>{idx + 1}</td>
+                          <td style={{ ...cell, fontWeight: 700 }}>{c.name}</td>
+                          <td style={cell}>{c.code || ''}</td>
+                          <td style={cell}>{c.companyName || c.deliveryAddress || ''}</td>
+                          <td style={cell}>{c.phone || ''}</td>
+                          <td style={{ ...cell, textAlign: 'right' }}>{(c.creditLimit || 0) > 0 ? formatMoney(c.creditLimit) : '-'}</td>
+                          <td style={{ ...cell, textAlign: 'right', fontWeight: 800 }}>
+                            {formatMoney(c.outstandingBalance || 0)}{overLimit ? ' *' : ''}
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+
+                {filteredOutstandingCustomers.some((c) => (c.creditLimit || 0) > 0 && (c.outstandingBalance || 0) > c.creditLimit) && (
+                  <div style={{ fontSize: '10px', marginTop: '6px' }}>* Over credit limit</div>
+                )}
+              </div>
             </div>
 
             {/* Totals */}
