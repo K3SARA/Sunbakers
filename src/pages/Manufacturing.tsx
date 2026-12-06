@@ -2641,12 +2641,25 @@ export const Manufacturing: React.FC<ManufacturingProps> = ({ isActive }) => {
               <button
                 type="button"
                 onClick={handleSaveRecipe}
-                disabled={submittingRecipe || !recipeName.trim() || !recipeProductId}
-                className="px-5 py-2.5 bg-blue-600 hover:bg-blue-700 active:scale-[0.98] text-white text-xs font-bold rounded-xl shadow-xs transition flex items-center gap-2 disabled:opacity-50"
+                // A new filling has no product yet: its stock item is created on save
+                disabled={
+                  submittingRecipe ||
+                  !recipeName.trim() ||
+                  (recipeMode === 'PRODUCT' && !recipeProductId)
+                }
+                className={`px-5 py-2.5 active:scale-[0.98] text-white text-xs font-bold rounded-xl shadow-xs transition flex items-center gap-2 disabled:opacity-50 ${
+                  recipeMode === 'FILLING' ? 'bg-amber-600 hover:bg-amber-700' : 'bg-blue-600 hover:bg-blue-700'
+                }`}
               >
                 <Check className="w-4 h-4" />
                 <span>
-                  {submittingRecipe
+                  {recipeMode === 'FILLING'
+                    ? submittingRecipe
+                      ? 'Saving Filling...'
+                      : editingRecipe
+                      ? 'Update Filling'
+                      : 'Save Filling'
+                    : submittingRecipe
                     ? 'Saving Recipe...'
                     : editingRecipe
                     ? 'Update Recipe'
