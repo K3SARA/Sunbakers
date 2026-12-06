@@ -23,11 +23,41 @@ interface InvoiceModalProps {
   defaultFormat?: '80mm' | 'a4';
 }
 
+/**
+ * Bills can arrive without items/returns/customer (offline-cached bills from older app versions,
+ * optimistic offline bills, or partial API payloads). Normalize so the receipt never crashes.
+ */
+function normalizeOrder(order: Order | null): Order | null {
+  if (!order) return null;
+  const anyOrder = order as any;
+  return {
+    ...order,
+    items: Array.isArray(order.items)
+      ? order.items.map((item: any) => ({
+          ...item,
+          quantity: item.quantity || 0,
+          freeQuantity: item.freeQuantity || 0,
+          unitPrice: item.unitPrice || 0,
+          lineTotal: item.lineTotal || 0,
+          product: item.product || { name: 'Product', unit: 'pcs', unitPrice: item.unitPrice || 0 }
+        }))
+      : [],
+    returns: Array.isArray(order.returns) ? order.returns : [],
+    customer: order.customer || ({
+      name: anyOrder.walkInName || 'Walk-in Customer',
+      code: '',
+      phone: anyOrder.walkInPhone || ''
+    } as any),
+    createdAt: order.createdAt || new Date().toISOString()
+  };
+}
+
 export const InvoiceModal: React.FC<InvoiceModalProps> = ({
-  order,
+  order: rawOrder,
   onClose,
   defaultFormat = '80mm'
 }) => {
+  const order = React.useMemo(() => normalizeOrder(rawOrder), [rawOrder]);
   const { formatMoney } = useCurrency();
   const [companySettings, setCompanySettings] = useState<SystemSettings | null>(null);
   const [format, setFormat] = useState<'80mm' | 'a4'>(defaultFormat);

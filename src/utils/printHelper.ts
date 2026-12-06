@@ -1,3 +1,62 @@
+import { isNativeAndroid, ThermalPrinter } from '../services/nativePrinter';
+
+/** Find the CSS text of a linked stylesheet (from the already-loaded sheet, or by fetching it). */
+async function readStylesheetText(href: string): Promise<string> {
+  for (const sheet of Array.from(document.styleSheets)) {
+    if (sheet.href === href) {
+      try {
+        return Array.from(sheet.cssRules).map((r) => r.cssText).join('\n');
+      } catch {
+        break; // cross-origin rules unreadable; fall back to fetch
+      }
+    }
+  }
+  try {
+    const res = await fetch(href);
+    return res.ok ? await res.text() : '';
+  } catch {
+    return '';
+  }
+}
+
+/**
+ * The native print WebView cannot load the app's local assets, so inline every
+ * stylesheet and image into the document before serializing it.
+ */
+async function serializeSelfContained(doc: Document): Promise<string> {
+  const links = Array.from(doc.querySelectorAll<HTMLLinkElement>('link[rel="stylesheet"]'));
+  for (const link of links) {
+    const css = await readStylesheetText(link.href);
+    const style = doc.createElement('style');
+    style.textContent = css;
+    link.replaceWith(style);
+  }
+
+  for (const img of Array.from(doc.images)) {
+    if (!img.src || img.src.startsWith('data:') || !img.naturalWidth) continue;
+    try {
+      const canvas = document.createElement('canvas');
+      canvas.width = img.naturalWidth;
+      canvas.height = img.naturalHeight;
+      canvas.getContext('2d')?.drawImage(img, 0, 0);
+      img.src = canvas.toDataURL('image/png');
+    } catch {
+      // leave the image as-is if it can't be inlined
+    }
+  }
+
+  return '<!DOCTYPE html>\n' + doc.documentElement.outerHTML;
+}
+
+async function printPreparedDocumentNatively(doc: Document, title: string): Promise<void> {
+  try {
+    const html = await serializeSelfContained(doc);
+    await ThermalPrinter.printHtml({ html, jobName: title });
+  } catch (err: any) {
+    alert(err?.message || 'Printing failed.');
+  }
+}
+
 /**
  * Cross-platform print helper optimized for Android tablets, mobile browsers, and desktop.
  * Uses an isolated off-screen iframe so Android Print Spooler / Chrome never renders a blank page,
@@ -207,15 +266,19 @@ export function printReceiptElement(
           }
         }
 
+        if (isNativeAndroid()) {
+          // Android WebView ignores iframe.print(); hand the prepared document to the native print dialog
+          printPreparedDocumentNatively(iframeDoc, title).finally(() => iframe.remove());
+          return;
+        }
+
         iframe.contentWindow?.focus();
         iframe.contentWindow?.print();
+        setTimeout(() => iframe.remove(), 4000);
       } catch (err) {
         console.warn('Iframe print failed, falling back to window.print()', err);
         window.print();
-      } finally {
-        setTimeout(() => {
-          iframe.remove();
-        }, 4000);
+        setTimeout(() => iframe.remove(), 4000);
       }
     };
 

@@ -23,6 +23,16 @@ export class ErrorBoundary extends React.Component<
 
   componentDidCatch(error: Error, errorInfo: React.ErrorInfo) {
     console.error('Unhandled UI error caught by ErrorBoundary:', error, errorInfo);
+    // Show which component crashed (first few frames) to make mobile bug reports actionable
+    const where = (errorInfo.componentStack || '')
+      .split('\n')
+      .map((l) => l.trim())
+      .filter(Boolean)
+      .slice(0, 3)
+      .join('\n');
+    if (where && error) {
+      this.setState({ error: Object.assign(new Error(`${error.message}\n\n${where}`), { name: error.name }) });
+    }
   }
 
   handleReload = () => {

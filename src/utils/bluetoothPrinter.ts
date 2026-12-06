@@ -7,6 +7,7 @@
  */
 
 import { Order, SystemSettings, LorryLoading } from '../types';
+import { isNativeAndroid, printEscPosNative } from '../services/nativePrinter';
 
 // Standard 80mm thermal receipt character width (Font A: 44-48 chars, using 46 for crisp full roll fit)
 const RECEIPT_WIDTH = 46;
@@ -496,6 +497,11 @@ export async function sendEscPosToBluetoothDevice(
   receiptData: Uint8Array,
   onStatusChange?: (status: string) => void
 ): Promise<{ success: boolean; message: string }> {
+  // Android app: WebView has no Web Bluetooth, so use the native Bluetooth SPP plugin
+  if (isNativeAndroid()) {
+    return printEscPosNative(receiptData, onStatusChange);
+  }
+
   if (!isWebBluetoothSupported()) {
     return {
       success: false,
