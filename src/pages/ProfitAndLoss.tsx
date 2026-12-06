@@ -19,6 +19,7 @@ import { ProfitAndLossReport } from '../types';
 import { useCurrency } from '../context/CurrencyContext';
 import { DateRangeFilter, DatePreset } from '../components/DateRangeFilter';
 import { useLiveRefresh } from '../hooks/useLiveRefresh';
+import { printReport, fmtDate } from '../utils/reportPrint';
 
 interface ProfitAndLossProps {
   isActive?: boolean;
@@ -74,8 +75,79 @@ export const ProfitAndLoss: React.FC<ProfitAndLossProps> = ({ isActive }) => {
     }
   };
 
+  // Document-style P&L statement print (not a screenshot of the screen)
   const handlePrint = () => {
-    window.print();
+    if (!report) {
+      alert('The report is still loading.');
+      return;
+    }
+    const sm: any = report.summary;
+    const m = (v?: number | null) => formatMoney(v || 0);
+    const pct = (v?: number | null) => `${(v || 0).toFixed(2)}%`;
+    const netOp = sm.netOperatingProfit !== undefined ? sm.netOperatingProfit : sm.grossProfit;
+    const statementRows: (string | number)[][] = [
+      ['Gross Invoiced Sales', m(sm.grossRevenue)],
+      ['Less: Trade Discounts', `(${m(sm.discounts)})`],
+      ['Net Sales Revenue', m(sm.netRevenue)],
+      ['Cost of Goods Sold (paid units)', `(${m(sm.cogs)})`],
+      ['Promotional Free Issues Cost', `(${m(sm.freeIssueCost)})`],
+      ['Total Cost of Sales', `(${m(sm.totalCostOfSales)})`],
+      ['Gross Profit', m(sm.grossProfit)],
+      ['Gross Profit Margin', pct(sm.grossProfitMargin)],
+      ['Operating Expenses (OPEX)', `(${m(sm.totalExpenses)})`],
+      ['   – Fleet Running Costs', m(sm.fleetExpenses)],
+      ['   – Warehouse Overhead', m(sm.overheadExpenses)],
+      ['Net Operating Profit', m(netOp)],
+      ['Net Profit Margin', pct(sm.netProfitMargin)],
+      ['Markup on Cost', pct(sm.markupPercentage)]
+    ];
+    printReport({
+      title: 'Profit & Loss Statement',
+      subtitle: `Period: ${fmtDate(report.period.from)} – ${fmtDate(report.period.to)}`,
+      jobName: `Profit & Loss - ${getPresetLabel()}`,
+      orientation: 'landscape',
+      summary: [
+        { label: 'Net Revenue', value: m(sm.netRevenue) },
+        { label: 'Gross Profit', value: m(sm.grossProfit) },
+        { label: 'Net Operating Profit', value: m(netOp) },
+        { label: 'Cash Collected', value: m(sm.cashCollected) },
+        ...(sm.chequesCollected ? [{ label: 'Cheques Collected', value: m(sm.chequesCollected) }] : []),
+        { label: 'Credit Receivables', value: m(sm.creditReceivables) }
+      ],
+      tables: [
+        {
+          title: 'Financial Statement',
+          columns: [{ label: 'Line Item' }, { label: 'Amount', align: 'right' }],
+          rows: statementRows
+        },
+        {
+          title: 'Channel / Fleet Profitability',
+          columns: [
+            { label: 'Channel' }, { label: 'Bills', align: 'right' }, { label: 'Net Revenue', align: 'right' },
+            { label: 'COGS', align: 'right' }, { label: 'Promo Cost', align: 'right' }, { label: 'Total Cost', align: 'right' },
+            { label: 'Expenses', align: 'right' }, { label: 'Gross Profit', align: 'right' }, { label: 'Net Profit', align: 'right' },
+            { label: 'Margin', align: 'right' }
+          ],
+          rows: (report.channelBreakdown || []).map((c: any) => [
+            c.channelName, c.billsCount, m(c.netRevenue), m(c.cogs), m(c.freeIssueCost), m(c.totalCost),
+            m(c.expenses), m(c.grossProfit), m(c.netProfit !== undefined ? c.netProfit : c.grossProfit), pct(c.margin)
+          ])
+        },
+        {
+          title: `Product Profitability${searchProduct.trim() ? ` (filter: "${searchProduct.trim()}")` : ''}`,
+          columns: [
+            { label: 'Product' }, { label: 'SKU' }, { label: 'Category' }, { label: 'Sold', align: 'right' },
+            { label: 'Free', align: 'right' }, { label: 'Price', align: 'right' }, { label: 'Cost', align: 'right' },
+            { label: 'Revenue', align: 'right' }, { label: 'Total Cost', align: 'right' }, { label: 'Gross Profit', align: 'right' },
+            { label: 'Margin', align: 'right' }
+          ],
+          rows: filteredProducts.map((p: any) => [
+            p.name, p.sku, p.category, p.unitsSold, p.unitsFree, m(p.unitPrice), m(p.costPrice),
+            m(p.revenue), m(p.totalCost), m(p.grossProfit), pct(p.margin)
+          ])
+        }
+      ]
+    });
   };
 
   const exportCSV = () => {

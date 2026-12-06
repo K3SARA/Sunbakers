@@ -21,6 +21,7 @@ import {
 } from 'lucide-react';
 import { ReportService, CustomerService, SettingsService } from '../services/api';
 import { printReceiptElement } from '../utils/printHelper';
+import { printReport, PrintReport, fmtDate, fmtPct } from '../utils/reportPrint';
 import { RouteRankingChart } from '../components/RouteRankingChart';
 import { StockMovement, Customer, LorryPerformanceReport, RepPerformanceReport, VehicleReturnsReport, SystemSettings } from '../types';
 import { useCurrency } from '../context/CurrencyContext';
@@ -236,8 +237,278 @@ export const Reports: React.FC<ReportsProps> = ({ isActive }) => {
     document.body.removeChild(link);
   };
 
+  // Document-style print of the active report (tables & figures, not a screenshot of the UI)
   const handlePrint = () => {
-    window.print();
+    const period = `Period: ${getPresetLabel()}${
+      datePreset === 'custom' && (dateRange.from || dateRange.to)
+        ? ` (${fmtDate(dateRange.from)} – ${fmtDate(dateRange.to)})`
+        : ''
+    }`;
+    const m = (v?: number | null) => formatMoney(v || 0);
+    let report: PrintReport | null = null;
+
+    if (activeTab === 'LORRIES') {
+      const s = lorryReport?.summary;
+      report = {
+        title: 'Lorry Audit Report',
+        subtitle: period,
+        orientation: 'landscape',
+        summary: s
+          ? [
+              { label: 'Total Sales', value: m(s.totalAllSales) },
+              { label: 'Cash Sales', value: m(s.totalCashSales) },
+              { label: 'Credit Sales', value: m(s.totalCreditSale) },
+              { label: 'Loadings', value: s.totalLoadingsCount },
+              { label: 'Units Loaded', value: s.totalLoadedItems },
+              { label: 'Units Sold', value: s.totalSoldItems },
+              { label: 'Free Units', value: s.totalFreeItems },
+              { label: 'Units Returned', value: s.totalReturnedItems }
+            ]
+          : undefined,
+        tables: [
+          ...(lorryReport?.lorrySummaries?.length
+            ? [{
+                title: 'Lorry-wise Summary',
+                columns: [
+                  { label: 'Lorry' }, { label: 'Driver' }, { label: 'Route' },
+                  { label: 'Loadings', align: 'right' as const }, { label: 'Bills', align: 'right' as const },
+                  { label: 'Units Sold', align: 'right' as const }, { label: 'Total Sales', align: 'right' as const },
+                  { label: 'Cash', align: 'right' as const }, { label: 'Credit', align: 'right' as const },
+                  { label: 'Cash %', align: 'right' as const }
+                ],
+                rows: lorryReport.lorrySummaries.map((l) => [
+                  l.vehicleNumber, l.driverName, l.routeName || '', l.loadingsCount, l.ordersCount,
+                  l.totalSoldItems, m(l.totalAllSales), m(l.totalCashSales), m(l.totalCreditSale), fmtPct(l.cashRatio)
+                ])
+              }]
+            : []),
+          {
+            title: 'Loading Sheets',
+            columns: [
+              { label: 'Loading #' }, { label: 'Date' }, { label: 'Lorry' }, { label: 'Driver' }, { label: 'Route' },
+              { label: 'Status' }, { label: 'Loaded', align: 'right' }, { label: 'Sold', align: 'right' },
+              { label: 'Free', align: 'right' }, { label: 'Returned', align: 'right' },
+              { label: 'Total Sales', align: 'right' }, { label: 'Cash', align: 'right' }, { label: 'Credit', align: 'right' }
+            ],
+            rows: lorryLoadings.map((l: any) => {
+              const allSales = l.totalAllSales ?? l.totalSalesAmount ?? 0;
+              const cashSales = l.totalCashSales ?? l.cashCollected ?? 0;
+              const creditSales = l.totalCreditSale ?? (l.creditGiven > 0 ? l.creditGiven : Math.max(0, allSales - cashSales));
+              return [
+                l.loadingNumber, fmtDate(l.date), l.lorry?.vehicleNumber || '', l.lorry?.driverName || '',
+                l.lorry?.route?.name || '', l.status, l.totalLoadedItems || 0, l.totalSoldItems || 0,
+                l.totalFreeItems || 0, l.totalReturnedItems || 0, m(allSales), m(cashSales), m(creditSales)
+              ];
+            })
+          }
+        ]
+      };
+    } else if (activeTab === 'RETURNS' && returnsReport) {
+      const items = returnsReport.recentReturnItems.filter((item) => {
+        const matchesVehicle = selectedVehicleFilter === 'ALL'
+          ? true
+          : selectedVehicleFilter === 'COUNTER' ? !item.lorryId : item.lorryId === selectedVehicleFilter;
+        const matchesType = returnTypeFilter === 'ALL' ? true : item.returnType === returnTypeFilter;
+        const q = returnSearch.trim().toLowerCase();
+        const matchesSearch = !q || [item.productName, item.sku, item.customerName, item.orderNumber, item.paperBillNumber, item.vehicleNumber, item.reason]
+          .some((v) => (v || '').toLowerCase().includes(q));
+        return matchesVehicle && matchesType && matchesSearch;
+      });
+      const s = returnsReport.summary;
+      const filters = [
+        selectedVehicleFilter !== 'ALL' ? `Vehicle: ${returnsReport.vehicles.find((v) => (v.lorryId || 'COUNTER') === selectedVehicleFilter)?.vehicleNumber || selectedVehicleFilter}` : '',
+        returnTypeFilter !== 'ALL' ? `Type: ${returnTypeFilter}` : '',
+        returnSearch.trim() ? `Search: "${returnSearch.trim()}"` : ''
+      ].filter(Boolean).join(' • ');
+      report = {
+        title: 'Vehicle Returns & Damages Report',
+        subtitle: [period, filters].filter(Boolean).join(' • '),
+        orientation: 'landscape',
+        summary: [
+          { label: 'Total Return Value', value: m(s.totalReturnValue) },
+          { label: 'Damage', value: `${m(s.totalDamageValue)} (${s.totalDamageUnits} units)` },
+          { label: 'Resale', value: `${m(s.totalResaleValue)} (${s.totalResaleUnits} units)` },
+          { label: 'Evening Unsold Units', value: s.totalEveningUnsoldUnits },
+          { label: 'Bills with Returns', value: s.totalBillsWithReturns }
+        ],
+        tables: [
+          {
+            title: 'Vehicle-wise Summary',
+            columns: [
+              { label: 'Vehicle' }, { label: 'Driver' }, { label: 'Route' },
+              { label: 'Damage Units', align: 'right' }, { label: 'Damage Value', align: 'right' },
+              { label: 'Resale Units', align: 'right' }, { label: 'Resale Value', align: 'right' },
+              { label: 'Total Value', align: 'right' }, { label: 'Bills', align: 'right' }
+            ],
+            rows: returnsReport.vehicles.map((v) => [
+              v.vehicleNumber, v.driverName, v.routeName || '', v.damageCount, m(v.damageValue),
+              v.resaleCount, m(v.resaleValue), m(v.totalReturnsValue), v.billsWithReturnsCount
+            ])
+          },
+          {
+            title: `Returned Items (${items.length})`,
+            columns: [
+              { label: 'Date' }, { label: 'Bill #' }, { label: 'Vehicle' }, { label: 'Customer' }, { label: 'Product' },
+              { label: 'Type' }, { label: 'Qty', align: 'right' }, { label: 'Rate', align: 'right' },
+              { label: 'Total', align: 'right' }, { label: 'Reason' }
+            ],
+            rows: items.map((r) => [
+              fmtDate(r.date), r.paperBillNumber || r.orderNumber, r.vehicleNumber || 'Warehouse', r.customerName,
+              `${r.productName} (${r.sku})`, r.returnType, `${r.quantity} ${r.unit || ''}`.trim(), m(r.unitPrice), m(r.total), r.reason || ''
+            ]),
+            footer: ['', '', '', '', '', 'TOTAL', items.reduce((a, r) => a + (r.quantity || 0), 0), '', m(items.reduce((a, r) => a + (r.total || 0), 0)), '']
+          }
+        ]
+      };
+    } else if (activeTab === 'ROUTES') {
+      const sum = (k: string) => routeSummaries.reduce((a, r) => a + (r[k] || 0), 0);
+      report = {
+        title: 'Routes Distribution Performance Report',
+        subtitle: period,
+        orientation: 'landscape',
+        summary: [
+          { label: 'Total Sales', value: m(sum('totalSales')) },
+          { label: 'Cash Collected', value: m(sum('totalCash')) },
+          { label: 'Credit Given', value: m(sum('totalCredit')) },
+          { label: 'Returns', value: m(sum('totalReturns')) },
+          { label: 'Outstanding (current)', value: m(sum('totalOutstanding')) }
+        ],
+        tables: [{
+          title: 'Route-wise Settlement Audit',
+          columns: [
+            { label: 'Code' }, { label: 'Route' }, { label: 'Lorry' }, { label: 'Outlets', align: 'right' },
+            { label: 'Bills', align: 'right' }, { label: 'Net Sales', align: 'right' }, { label: 'Cash', align: 'right' },
+            { label: 'Credit', align: 'right' }, { label: 'Returns', align: 'right' }, { label: 'Outstanding', align: 'right' },
+            { label: 'Owing Customers', align: 'right' }
+          ],
+          rows: routeSummaries.map((r) => [
+            r.code, r.name, r.lorry?.vehicleNumber || 'Unassigned', r.customerCount, r.totalBills, m(r.totalSales),
+            m(r.totalCash), m(r.totalCredit), m(r.totalReturns), m(r.totalOutstanding), r.outstandingCustomersCount ?? ''
+          ]),
+          footer: ['', 'ALL ROUTES', '', sum('customerCount'), sum('totalBills'), m(sum('totalSales')), m(sum('totalCash')),
+            m(sum('totalCredit')), m(sum('totalReturns')), m(sum('totalOutstanding')), sum('outstandingCustomersCount')],
+          note: 'Outstanding shows current unpaid customer balances (not limited to the selected period).'
+        }]
+      };
+    } else if (activeTab === 'SALES') {
+      const orders: any[] = salesData?.orders || [];
+      report = {
+        title: 'Sales Summary Report',
+        subtitle: period,
+        orientation: 'landscape',
+        summary: [
+          { label: 'Bills', value: salesData?.ordersCount ?? orders.length },
+          { label: 'Gross Sales', value: m(salesData?.totalGross) },
+          { label: 'Net Sales', value: m(salesData?.totalNet) }
+        ],
+        tables: [{
+          title: 'Bills',
+          columns: [
+            { label: 'Bill #' }, { label: 'Paper Slip' }, { label: 'Date' }, { label: 'Customer' }, { label: 'Lorry' },
+            { label: 'Subtotal', align: 'right' }, { label: 'Discount', align: 'right' }, { label: 'Net Total', align: 'right' },
+            { label: 'Payment' }, { label: 'Status' }
+          ],
+          rows: orders.map((o) => [
+            o.orderNumber, o.paperBillNumber || '', fmtDate(o.createdAt), o.customer?.name || o.walkInName || 'Walk-in',
+            o.lorry?.vehicleNumber || 'Warehouse', m(o.subtotal), m(o.discountAmount), m(o.netTotal),
+            o.paymentMethod || '', o.status
+          ]),
+          footer: ['TOTAL', '', '', '', '', m(orders.reduce((a, o) => a + (o.subtotal || 0), 0)),
+            m(orders.reduce((a, o) => a + (o.discountAmount || 0), 0)), m(orders.reduce((a, o) => a + (o.netTotal || 0), 0)), '', '']
+        }]
+      };
+    } else if (activeTab === 'STOCK') {
+      report = {
+        title: 'Warehouse Stock Movements',
+        subtitle: period,
+        orientation: 'landscape',
+        summary: [{ label: 'Movements', value: stockMovements.length }],
+        tables: [{
+          columns: [
+            { label: 'Date' }, { label: 'SKU' }, { label: 'Product' }, { label: 'Type' },
+            { label: 'Quantity', align: 'right' }, { label: 'Reference' }, { label: 'Notes' }
+          ],
+          rows: stockMovements.map((mv) => [
+            fmtDate(mv.createdAt), mv.product?.sku || '', mv.product?.name || '', mv.type, mv.quantity, mv.referenceId || '', mv.notes || ''
+          ]),
+          note: stockMovements.length >= 100 ? 'Showing the latest 100 movements for this period.' : undefined
+        }]
+      };
+    } else if (activeTab === 'BALANCES') {
+      const customers: Customer[] = balancesData?.customers || [];
+      report = {
+        title: 'Customer Outstanding Balances',
+        subtitle: 'Current balances',
+        summary: [
+          { label: 'Customers', value: balancesData?.count ?? customers.length },
+          { label: 'Total Outstanding', value: m(balancesData?.totalOutstanding) }
+        ],
+        tables: [{
+          columns: [
+            { label: '#', align: 'right' }, { label: 'Code' }, { label: 'Customer' }, { label: 'Phone' }, { label: 'Tier' },
+            { label: 'Credit Limit', align: 'right' }, { label: 'Outstanding', align: 'right' }
+          ],
+          rows: customers.map((c, i) => [
+            i + 1, c.code, c.name, c.phone || '', c.pricingTier || '', m(c.creditLimit),
+            `${m(c.outstandingBalance)}${(c.creditLimit || 0) > 0 && c.outstandingBalance > c.creditLimit ? ' *' : ''}`
+          ]),
+          footer: ['', '', 'TOTAL', '', '', '', m(customers.reduce((a, c) => a + (c.outstandingBalance || 0), 0))],
+          note: customers.some((c) => (c.creditLimit || 0) > 0 && c.outstandingBalance > c.creditLimit) ? '* Over credit limit' : undefined
+        }]
+      };
+    } else if (activeTab === 'REPS' && repReport) {
+      const s = repReport.summary;
+      report = {
+        title: 'Sales Reps Performance Report',
+        subtitle: period,
+        orientation: 'landscape',
+        summary: [
+          { label: 'Rep Sales', value: m(s.totalRepSales) },
+          { label: 'Cash', value: m(s.totalRepCash) },
+          { label: 'Credit', value: m(s.totalRepCredit) },
+          { label: 'Bills', value: s.totalRepBills },
+          { label: 'Active Reps', value: s.activeRepsCount },
+          { label: 'Avg Monthly Target', value: fmtPct(s.avgMonthlyAchievement) }
+        ],
+        tables: [
+          {
+            title: 'Rep-wise Summary',
+            columns: [
+              { label: 'Rep' }, { label: 'Lorry' }, { label: 'Route' }, { label: 'Bills', align: 'right' },
+              { label: 'Period Sales', align: 'right' }, { label: 'Cash', align: 'right' }, { label: 'Credit', align: 'right' },
+              { label: 'Daily Target', align: 'right' }, { label: 'Daily %', align: 'right' },
+              { label: 'Month Sales', align: 'right' }, { label: 'Monthly Target', align: 'right' }, { label: 'Monthly %', align: 'right' }
+            ],
+            rows: repReport.repSummaries.map((r) => [
+              r.fullName, r.vehicleNumber || '', r.routeName || '', r.ordersCount, m(r.periodSales), m(r.periodCash),
+              m(r.periodCredit), m(r.dailyTarget), fmtPct(r.dailyAchievementPercentage), m(r.monthToDateSales),
+              m(r.monthlyTarget), fmtPct(r.monthlyAchievementPercentage)
+            ])
+          },
+          {
+            title: `Rep Bills (${repReport.repOrders.length})`,
+            columns: [
+              { label: 'Bill #' }, { label: 'Date' }, { label: 'Rep' }, { label: 'Customer' }, { label: 'Route' },
+              { label: 'Net Total', align: 'right' }, { label: 'Cash', align: 'right' }, { label: 'Balance', align: 'right' },
+              { label: 'Method' }, { label: 'Status' }
+            ],
+            rows: repReport.repOrders.map((o) => [
+              o.paperBillNumber || o.orderNumber, fmtDate(o.createdAt), o.repName, o.customerName, o.routeName || '',
+              m(o.netTotal), m(o.cashReceived), m(o.balanceAmount), o.paymentMethod, o.paymentStatus
+            ]),
+            footer: ['TOTAL', '', '', '', '', m(repReport.repOrders.reduce((a, o) => a + (o.netTotal || 0), 0)),
+              m(repReport.repOrders.reduce((a, o) => a + (o.cashReceived || 0), 0)),
+              m(repReport.repOrders.reduce((a, o) => a + (o.balanceAmount || 0), 0)), '', '']
+          }
+        ]
+      };
+    }
+
+    if (!report) {
+      alert('This report has no data to print yet.');
+      return;
+    }
+    printReport({ ...report, jobName: `${report.title} - ${getPresetLabel()}` });
   };
 
   return (
@@ -253,7 +524,8 @@ export const Reports: React.FC<ReportsProps> = ({ isActive }) => {
           </p>
         </div>
 
-        <div className="flex items-center gap-2 sm:gap-3">
+        {/* P&L and Free Issues tabs have their own Export / Print buttons */}
+        <div className={`flex items-center gap-2 sm:gap-3 ${activeTab === 'PNL' || activeTab === 'FREE_ISSUES' ? 'hidden' : ''}`}>
           <button
             onClick={exportCSV}
             className="flex-1 sm:flex-initial px-3.5 sm:px-4 py-2 sm:py-2.5 bg-white border border-slate-200/80 hover:bg-slate-50 text-slate-700 font-semibold rounded-2xl shadow-2xs transition text-xs flex items-center justify-center gap-2"

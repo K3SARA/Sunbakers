@@ -24,6 +24,7 @@ import { FreeIssuesReport, FreeIssueItem, Lorry } from '../types';
 import { useCurrency } from '../context/CurrencyContext';
 import { DateRangeFilter, DatePreset } from '../components/DateRangeFilter';
 import { useLiveRefresh } from '../hooks/useLiveRefresh';
+import { printReport } from '../utils/reportPrint';
 
 interface FreeIssuesProps {
   embedded?: boolean;
@@ -309,8 +310,62 @@ export const FreeIssues: React.FC<FreeIssuesProps> = ({ embedded = false, isActi
     document.body.removeChild(link);
   };
 
+  // Document-style print of the free issues audit (not a screenshot of the screen)
   const handlePrint = () => {
-    window.print();
+    if (!processedItems.length) {
+      alert('No free issues to print for this period.');
+      return;
+    }
+    const m = (v?: number | null) => formatMoney(v || 0);
+    const sum = (f: (i: (typeof processedItems)[number]) => number) => processedItems.reduce((a, i) => a + (f(i) || 0), 0);
+    const ratio = (i: (typeof processedItems)[number]) =>
+      i.freeRatioBuy > 0 && i.freeRatioGet > 0 ? `Buy ${i.freeRatioBuy} + ${i.freeRatioGet}` : 'None';
+    const periodLabel: Record<string, string> = {
+      today: 'Today', yesterday: 'Yesterday', thisWeek: 'This Week', thisMonth: 'This Month', custom: 'Custom Date Range'
+    };
+    printReport({
+      title: 'Free Issues & Extra Promo Audit',
+      subtitle: `Period: ${periodLabel[dateRange.preset as string] || 'Period'}${dateRange.preset === 'custom' ? ` (${new Date(dateRange.from).toLocaleDateString()} – ${new Date(dateRange.to).toLocaleDateString()})` : ''}`,
+      jobName: 'Free Issues Audit',
+      orientation: 'landscape',
+      summary: [
+        { label: 'Paid Units Sold', value: sum((i) => i.paidQuantity) },
+        { label: 'Standard Free', value: sum((i) => i.standardFreeQuantity) },
+        { label: 'Extra / Special Free', value: sum((i) => i.extraFreeQuantity) },
+        { label: 'Total Free Value', value: m(sum((i) => i.freeRetailValue)) },
+        { label: 'Extra Free Value', value: m(sum((i) => i.extraFreeRetailValue)) }
+      ],
+      tables: [
+        {
+          title: 'Item-wise Summary',
+          columns: [
+            { label: 'SKU' }, { label: 'Product' }, { label: 'Policy' }, { label: 'Paid Sold', align: 'right' },
+            { label: 'Std Free', align: 'right' }, { label: 'Extra Free', align: 'right' }, { label: 'Total Free', align: 'right' },
+            { label: 'Extra Value', align: 'right' }, { label: 'Total Free Value', align: 'right' }, { label: 'Bills w/ Extra', align: 'right' }
+          ],
+          rows: processedItems.map((i) => [
+            i.sku, i.productName, ratio(i), i.paidQuantity, i.standardFreeQuantity, i.extraFreeQuantity, i.freeQuantity,
+            m(i.extraFreeRetailValue), m(i.freeRetailValue), i.extraBillsCount
+          ]),
+          footer: ['', 'TOTAL', '', sum((i) => i.paidQuantity), sum((i) => i.standardFreeQuantity), sum((i) => i.extraFreeQuantity),
+            sum((i) => i.freeQuantity), m(sum((i) => i.extraFreeRetailValue)), m(sum((i) => i.freeRetailValue)), sum((i) => i.extraBillsCount)]
+        },
+        {
+          title: 'Bill-by-bill Breakdown',
+          columns: [
+            { label: 'Date' }, { label: 'Bill #' }, { label: 'Customer' }, { label: 'Lorry' }, { label: 'Product' },
+            { label: 'Paid', align: 'right' }, { label: 'Std Free', align: 'right' }, { label: 'Extra Free', align: 'right' },
+            { label: 'Total Free', align: 'right' }, { label: 'Free Value', align: 'right' }
+          ],
+          rows: processedItems.flatMap((i) =>
+            i.bills.map((b) => [
+              new Date(b.date).toLocaleDateString(), b.paperBillNumber || b.orderNumber, b.customerName,
+              b.lorryNumber || 'Warehouse', i.productName, b.paidQty, b.standardFreeQty, b.extraFreeQty, b.freeQty, m(b.freeValue)
+            ])
+          )
+        }
+      ]
+    });
   };
 
   return (
