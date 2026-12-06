@@ -18,8 +18,8 @@ model Product {
   unit          String   @default("Unit") // e.g., Case, Box, Pack, Kg
   unitPrice     Float // Base selling price
   costPrice     Float // Purchase cost price
-  currentStock  Int      @default(0) // Warehouse main stock
-  freeStock     Int      @default(0) // Warehouse promotional free issue stock (Cost = 0)
+  currentStock  Float    @default(0) // Warehouse main stock (decimals allowed, e.g. 10.25 Kg raw materials)
+  freeStock     Float    @default(0) // Warehouse promotional free issue stock (Cost = 0)
   damageStock   Int      @default(0) // Damaged / expired returned stock
   minStockAlert Int      @default(10)
   freeRatioBuy  Int      @default(0) // Buy X (e.g. 10)
@@ -49,7 +49,7 @@ model StockMovement {
   productId   String
   product     Product  @relation(fields: [productId], references: [id], onDelete: Cascade)
   type        String // INBOUND (Supplier), LORRY_LOAD (Out to lorry), LORRY_RETURN (Back to warehouse), ADJUSTMENT, RETURN
-  quantity    Int // Movement amount
+  quantity    Float // Movement amount (decimals allowed)
   isFreeIssue Boolean  @default(false) // Whether this movement is for zero-cost free issue stock
   referenceId String? // Linked Order ID, Loading ID, or Supplier Invoice #
   notes       String?
@@ -298,8 +298,8 @@ model PurchaseOrderItem {
   purchaseOrder   PurchaseOrder @relation(fields: [purchaseOrderId], references: [id], onDelete: Cascade)
   productId       String
   product         Product       @relation(fields: [productId], references: [id])
-  quantity     Int // Paid units received into warehouse stock
-  freeQuantity Int           @default(0) // Free issue units received from supplier (Cost = 0)
+  quantity     Float // Paid units received into warehouse stock (decimals allowed)
+  freeQuantity Float         @default(0) // Free issue units received from supplier (Cost = 0)
   costPrice    Float // Purchase price per unit
   lineTotal    Float // quantity * costPrice (freeQuantity has 0 cost)
 }

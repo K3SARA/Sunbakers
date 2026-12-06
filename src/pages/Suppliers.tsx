@@ -909,7 +909,7 @@ export const Suppliers: React.FC<SuppliersProps> = ({ isActive }) => {
                             <option value="">-- Select Product --</option>
                             {products.map((p) => (
                               <option key={p.id} value={p.id}>
-                                {p.name} (Current Stock: {p.currentStock} {p.unit})
+                                {p.name} (Current Stock: {Math.round((p.currentStock || 0) * 1000) / 1000} {p.unit})
                               </option>
                             ))}
                           </select>
@@ -920,8 +920,10 @@ export const Suppliers: React.FC<SuppliersProps> = ({ isActive }) => {
                           <input
                             type="number"
                             min="0"
+                            step="any"
+                            inputMode="decimal"
                             value={item.quantity !== undefined ? item.quantity : ''}
-                            onChange={(e) => updateGRNItemRow(index, 'quantity', parseInt(e.target.value, 10) || 0)}
+                            onChange={(e) => updateGRNItemRow(index, 'quantity', parseFloat(e.target.value) || 0)}
                             placeholder="Paid Qty"
                             title="Paid Quantity purchased"
                             className="w-full bg-white border border-slate-200 rounded-xl px-2.5 py-1.5 text-xs font-bold font-mono text-slate-900 focus:outline-none focus:ring-2 focus:ring-emerald-500 text-center"
@@ -933,8 +935,10 @@ export const Suppliers: React.FC<SuppliersProps> = ({ isActive }) => {
                           <input
                             type="number"
                             min="0"
+                            step="any"
+                            inputMode="decimal"
                             value={item.freeQuantity !== undefined && item.freeQuantity !== 0 ? item.freeQuantity : ''}
-                            onChange={(e) => updateGRNItemRow(index, 'freeQuantity', parseInt(e.target.value, 10) || 0)}
+                            onChange={(e) => updateGRNItemRow(index, 'freeQuantity', parseFloat(e.target.value) || 0)}
                             placeholder="+Free"
                             title="Supplier Promotional Free Issue (Cost: Rs. 0.00)"
                             className="w-full bg-emerald-50/70 border border-emerald-300 rounded-xl px-2 py-1.5 text-xs font-bold font-mono text-emerald-900 focus:outline-none focus:ring-2 focus:ring-emerald-500 text-center"

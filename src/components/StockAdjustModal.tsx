@@ -28,7 +28,7 @@ export const StockAdjustModal: React.FC<StockAdjustModalProps> = ({
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    const qty = parseInt(quantity, 10);
+    const qty = parseFloat(quantity);
     if (isNaN(qty) || qty === 0) {
       setError('Please enter a valid quantity.');
       return;
@@ -163,6 +163,8 @@ export const StockAdjustModal: React.FC<StockAdjustModalProps> = ({
             </label>
             <input
               type="number"
+              step="any"
+              inputMode="decimal"
               required
               value={quantity}
               onChange={e => setQuantity(e.target.value)}

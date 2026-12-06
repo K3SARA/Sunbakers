@@ -1574,8 +1574,8 @@ app.post('/api/products', async (req: Request, res: Response) => {
       return res.status(400).json({ error: 'Selling Unit Price is required for finished goods.' });
     }
 
-    const initialCurrentStock = parseInt(currentStock || 0, 10);
-    const initialFreeStock = parseInt(freeStock || 0, 10);
+    const initialCurrentStock = Math.round((parseFloat(currentStock || 0) || 0) * 10000) / 10000;
+    const initialFreeStock = Math.round((parseFloat(freeStock || 0) || 0) * 10000) / 10000;
 
     const product = await prisma.product.create({
       data: {
@@ -1642,7 +1642,7 @@ app.put('/api/products/:id', async (req: Request, res: Response) => {
         unit: unit?.trim(),
         unitPrice: isRaw ? 0 : (unitPrice !== undefined ? parseFloat(unitPrice) : undefined),
         costPrice: costPrice !== undefined ? parseFloat(costPrice) : undefined,
-        freeStock: freeStock !== undefined ? parseInt(freeStock, 10) : undefined,
+        freeStock: freeStock !== undefined ? parseFloat(freeStock) : undefined,
         minStockAlert: minStockAlert !== undefined ? parseInt(minStockAlert, 10) : undefined,
         freeRatioBuy: isRaw ? 0 : (freeRatioBuy !== undefined ? parseInt(freeRatioBuy, 10) : undefined),
         freeRatioGet: isRaw ? 0 : (freeRatioGet !== undefined ? parseInt(freeRatioGet, 10) : undefined),
@@ -1664,7 +1664,7 @@ app.post('/api/products/:id/stock-adjust', async (req: Request, res: Response) =
   const isFree = Boolean(isFreeIssue);
 
   try {
-    const parsedQty = parseInt(quantity, 10);
+    const parsedQty = Math.round((parseFloat(quantity)) * 10000) / 10000;
     if (isNaN(parsedQty) || parsedQty === 0) {
       return res.status(400).json({ error: 'Valid non-zero quantity is required.' });
     }
@@ -1749,8 +1749,8 @@ app.post('/api/products/bulk-import', async (req: Request, res: Response) => {
           existing = byName.get(nameKey);
         }
 
-        const importQty = parseInt(item.quantity ?? item.stockQuantity ?? 0, 10);
-        const freeQty = parseInt(item.freeStock ?? 0, 10);
+        const importQty = Math.round((parseFloat(item.quantity ?? item.stockQuantity ?? 0) || 0) * 10000) / 10000;
+        const freeQty = Math.round((parseFloat(item.freeStock ?? 0) || 0) * 10000) / 10000;
         const costPrice = parseFloat(item.costPrice ?? 0);
         const unitPrice = parseFloat(item.unitPrice ?? item.sellingPrice ?? 0);
         const isRaw = Boolean(item.isRawMaterial);
@@ -2138,8 +2138,8 @@ app.post('/api/purchase-orders', async (req: Request, res: Response) => {
       const validItems = [];
 
       for (const item of items) {
-        const qty = parseInt(item.quantity, 10) || 0;
-        const freeQty = parseInt(item.freeQuantity, 10) || 0;
+        const qty = Math.round((parseFloat(item.quantity) || 0) * 10000) / 10000;
+        const freeQty = Math.round((parseFloat(item.freeQuantity) || 0) * 10000) / 10000;
         const cost = parseFloat(item.costPrice);
 
         if (qty <= 0 && freeQty <= 0) continue;
@@ -7215,7 +7215,7 @@ app.post('/api/manufacturing/production-runs', async (req: Request, res: Respons
           await tx.product.update({
             where: { id: item.productId },
             data: {
-              currentStock: { decrement: Math.round(item.actualQuantity) }
+              currentStock: { decrement: Math.round((item.actualQuantity) * 10000) / 10000 }
             }
           });
 
@@ -7223,7 +7223,7 @@ app.post('/api/manufacturing/production-runs', async (req: Request, res: Respons
             data: {
               productId: item.productId,
               type: 'MANUFACTURING_CONSUMPTION',
-              quantity: -Math.round(item.actualQuantity),
+              quantity: -(Math.round((item.actualQuantity) * 10000) / 10000),
               referenceId: batchNumber,
               notes: `Consumed in production batch ${batchNumber} for ${recipe.product.name}`
             }
@@ -7287,7 +7287,7 @@ app.post('/api/manufacturing/production-runs/:id/complete', async (req: Request,
         await tx.product.update({
           where: { id: item.productId },
           data: {
-            currentStock: { decrement: Math.round(item.actualQuantity) }
+            currentStock: { decrement: Math.round((item.actualQuantity) * 10000) / 10000 }
           }
         });
 
@@ -7295,7 +7295,7 @@ app.post('/api/manufacturing/production-runs/:id/complete', async (req: Request,
           data: {
             productId: item.productId,
             type: 'MANUFACTURING_CONSUMPTION',
-            quantity: -Math.round(item.actualQuantity),
+            quantity: -(Math.round((item.actualQuantity) * 10000) / 10000),
             referenceId: run.batchNumber,
             notes: `Consumed in batch ${run.batchNumber}`
           }

@@ -205,8 +205,8 @@ export const BulkStockImportModal: React.FC<BulkStockImportModalProps> = ({
         const rawUnit = unitIdx >= 0 && row[unitIdx] ? row[unitIdx].trim() : 'Unit';
         const costPrice = costIdx >= 0 && row[costIdx] ? parseFloat(row[costIdx].replace(/[^0-9.-]/g, '')) || 0 : 0;
         const unitPrice = priceIdx >= 0 && row[priceIdx] ? parseFloat(row[priceIdx].replace(/[^0-9.-]/g, '')) || 0 : 0;
-        const quantity = qtyIdx >= 0 && row[qtyIdx] ? parseInt(row[qtyIdx].replace(/[^0-9-]/g, ''), 10) || 0 : 0;
-        const freeStock = freeIdx >= 0 && row[freeIdx] ? parseInt(row[freeIdx].replace(/[^0-9-]/g, ''), 10) || 0 : 0;
+        const quantity = qtyIdx >= 0 && row[qtyIdx] ? parseFloat(row[qtyIdx].replace(/[^0-9.-]/g, '')) || 0 : 0;
+        const freeStock = freeIdx >= 0 && row[freeIdx] ? parseFloat(row[freeIdx].replace(/[^0-9.-]/g, '')) || 0 : 0;
         const minAlert = minAlertIdx >= 0 && row[minAlertIdx] ? parseInt(row[minAlertIdx].replace(/[^0-9-]/g, ''), 10) || 10 : 10;
         const isRawMaterial = isRawIdx >= 0 && row[isRawIdx] ? ['true', 'yes', '1', 'raw'].includes(row[isRawIdx].trim().toLowerCase()) : false;
 
