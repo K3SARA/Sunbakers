@@ -42,7 +42,9 @@ export const Inventory: React.FC<InventoryProps> = ({ onNavigateToSuppliers, isA
 
   const loadProducts = async () => {
     try {
-      const data = await ProductService.getAll(lowStockOnly, search);
+      // Search is done in the browser (see filteredProducts): server-side matching is
+      // case-sensitive on PostgreSQL, and per-keystroke requests could return out of order.
+      const data = await ProductService.getAll(lowStockOnly);
       setProducts(data);
     } catch (err) {
       console.error('Failed to load inventory', err);
@@ -55,7 +57,7 @@ export const Inventory: React.FC<InventoryProps> = ({ onNavigateToSuppliers, isA
 
   useEffect(() => {
     loadProducts();
-  }, [lowStockOnly, search]);
+  }, [lowStockOnly]);
 
   const handleDelete = async (id: string) => {
     if (window.confirm('Are you sure you want to delete this product? Products with order history cannot be deleted.')) {
@@ -258,10 +260,17 @@ export const Inventory: React.FC<InventoryProps> = ({ onNavigateToSuppliers, isA
             </thead>
             <tbody className="divide-y divide-slate-100">
               {(() => {
+                // Case-insensitive, word-by-word match on name, SKU, category and supplier
+                const searchTerms = search.toLowerCase().trim().split(/\s+/).filter(Boolean);
                 const filteredProducts = products.filter(p => {
-                  if (materialFilter === 'FINISHED') return !p.isRawMaterial;
-                  if (materialFilter === 'RAW') return Boolean(p.isRawMaterial);
-                  return true;
+                  if (materialFilter === 'FINISHED' && p.isRawMaterial) return false;
+                  if (materialFilter === 'RAW' && !p.isRawMaterial) return false;
+                  if (searchTerms.length === 0) return true;
+                  const haystack = [p.name, p.sku, p.category, (p as any).supplier?.name]
+                    .filter(Boolean)
+                    .join(' ')
+                    .toLowerCase();
+                  return searchTerms.every(term => haystack.includes(term));
                 });
 
                 if (filteredProducts.length === 0) {
