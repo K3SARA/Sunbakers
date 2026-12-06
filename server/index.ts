@@ -909,6 +909,7 @@ app.post('/api/backup/import', async (req: Request, res: Response) => {
           freeRatioBuy: Number(p.freeRatioBuy) || 0,
           freeRatioGet: Number(p.freeRatioGet) || 0,
           isRawMaterial: Boolean(p.isRawMaterial),
+          isFilling: Boolean(p.isFilling),
           supplierId
         }
       });
@@ -1559,13 +1560,15 @@ app.get('/api/products', async (req: Request, res: Response) => {
 // Create product
 app.post('/api/products', async (req: Request, res: Response) => {
   try {
-    const { sku, name, category, unit, unitPrice, costPrice, currentStock, freeStock, minStockAlert, freeRatioBuy, freeRatioGet, isRawMaterial } = req.body;
+    const { sku, name, category, unit, unitPrice, costPrice, currentStock, freeStock, minStockAlert, freeRatioBuy, freeRatioGet, isRawMaterial, isFilling } = req.body;
 
     if (!sku || !name) {
       return res.status(400).json({ error: 'SKU and Name are required.' });
     }
 
-    const isRaw = Boolean(isRawMaterial);
+    // Fillings are internal stock (never sold), so they are always treated like raw materials
+    const isFill = Boolean(isFilling);
+    const isRaw = Boolean(isRawMaterial) || isFill;
 
     if (!isRaw && (unitPrice === undefined || unitPrice === null || unitPrice === '')) {
       return res.status(400).json({ error: 'Selling Unit Price is required for finished goods.' });
@@ -1587,7 +1590,8 @@ app.post('/api/products', async (req: Request, res: Response) => {
         minStockAlert: parseInt(minStockAlert || 10, 10),
         freeRatioBuy: isRaw ? 0 : (freeRatioBuy ? parseInt(freeRatioBuy, 10) : 0),
         freeRatioGet: isRaw ? 0 : (freeRatioGet ? parseInt(freeRatioGet, 10) : 0),
-        isRawMaterial: isRaw
+        isRawMaterial: isRaw,
+        isFilling: isFill
       }
     });
 
@@ -1625,8 +1629,9 @@ app.post('/api/products', async (req: Request, res: Response) => {
 app.put('/api/products/:id', async (req: Request, res: Response) => {
   try {
     const { id } = req.params;
-    const { sku, name, category, unit, unitPrice, costPrice, freeStock, minStockAlert, freeRatioBuy, freeRatioGet, isRawMaterial } = req.body;
-    const isRaw = isRawMaterial !== undefined ? Boolean(isRawMaterial) : undefined;
+    const { sku, name, category, unit, unitPrice, costPrice, freeStock, minStockAlert, freeRatioBuy, freeRatioGet, isRawMaterial, isFilling } = req.body;
+    const isFill = isFilling !== undefined ? Boolean(isFilling) : undefined;
+    const isRaw = isFill ? true : (isRawMaterial !== undefined ? Boolean(isRawMaterial) : undefined);
 
     const updated = await prisma.product.update({
       where: { id },
@@ -1641,7 +1646,8 @@ app.put('/api/products/:id', async (req: Request, res: Response) => {
         minStockAlert: minStockAlert !== undefined ? parseInt(minStockAlert, 10) : undefined,
         freeRatioBuy: isRaw ? 0 : (freeRatioBuy !== undefined ? parseInt(freeRatioBuy, 10) : undefined),
         freeRatioGet: isRaw ? 0 : (freeRatioGet !== undefined ? parseInt(freeRatioGet, 10) : undefined),
-        isRawMaterial: isRaw
+        isRawMaterial: isRaw,
+        isFilling: isFill
       }
     });
 
@@ -7229,7 +7235,8 @@ app.post('/api/manufacturing/production-runs', async (req: Request, res: Respons
           where: { id: recipe.productId },
           data: {
             currentStock: { increment: outputQty },
-            costPrice: unitCost > 0 ? parseFloat(unitCost.toFixed(2)) : undefined
+            // 4 decimals keeps per-gram costs (fillings) accurate
+            costPrice: unitCost > 0 ? parseFloat(unitCost.toFixed(4)) : undefined
           }
         });
 
@@ -7300,7 +7307,7 @@ app.post('/api/manufacturing/production-runs/:id/complete', async (req: Request,
         where: { id: run.recipe.productId },
         data: {
           currentStock: { increment: outputQty },
-          costPrice: run.unitCost > 0 ? parseFloat(run.unitCost.toFixed(2)) : undefined
+          costPrice: run.unitCost > 0 ? parseFloat(run.unitCost.toFixed(4)) : undefined
         }
       });
 

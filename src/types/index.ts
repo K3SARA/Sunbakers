@@ -114,6 +114,7 @@ export interface Product {
   freeRatioBuy?: number;
   freeRatioGet?: number;
   isRawMaterial?: boolean;
+  isFilling?: boolean;
   supplierId?: string | null;
   supplier?: Supplier | null;
   createdAt: string;

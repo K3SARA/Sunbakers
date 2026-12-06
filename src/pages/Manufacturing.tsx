@@ -21,7 +21,8 @@ import {
   Calendar,
   ArrowRight,
   ChevronRight,
-  Eye
+  Eye,
+  Croissant
 } from 'lucide-react';
 import { Recipe, ProductionRun, Product, ManufacturingSummary } from '../types';
 import { ManufacturingService, ProductService } from '../services/api';
@@ -42,6 +43,8 @@ interface RecipeRowItem {
   componentProductId: string;
   quantity: string | number;
   unit: string;
+  /** RAW = raw material / packaging, FILLING = bakery filling made from raw materials */
+  kind?: 'RAW' | 'FILLING';
 }
 
 interface ManufacturingProps {
@@ -52,7 +55,7 @@ export const Manufacturing: React.FC<ManufacturingProps> = ({ isActive }) => {
   const { formatMoney } = useCurrency();
 
   // Active Tab
-  const [activeTab, setActiveTab] = useState<'RUNS' | 'RECIPES' | 'MATERIALS' | 'USAGE'>('RUNS');
+  const [activeTab, setActiveTab] = useState<'RUNS' | 'RECIPES' | 'FILLINGS' | 'MATERIALS' | 'USAGE'>('RUNS');
 
   // Produce Material Usage Filters & View State
   const [selectedProduceId, setSelectedProduceId] = useState<string>('ALL');
@@ -99,6 +102,9 @@ export const Manufacturing: React.FC<ManufacturingProps> = ({ isActive }) => {
     { componentProductId: '', quantity: '', unit: 'KG' }
   ]);
   const [submittingRecipe, setSubmittingRecipe] = useState<boolean>(false);
+  // Recipe modal mode: finished product BOM, or a filling (made from raw materials)
+  const [recipeMode, setRecipeMode] = useState<'PRODUCT' | 'FILLING'>('PRODUCT');
+  const [recipeYieldUnit, setRecipeYieldUnit] = useState<'KG' | 'g'>('KG');
 
   // Filter completed runs by period
   const periodFilteredRuns = useMemo(() => {
@@ -254,7 +260,9 @@ export const Manufacturing: React.FC<ManufacturingProps> = ({ isActive }) => {
   // Open Run Modal for a specific recipe
   const openRunModalWithRecipe = (recId: string) => {
     setRunRecipeId(recId);
-    setRunTargetQty('100');
+    const rec = recipes.find((r) => r.id === recId);
+    // Fillings are produced by weight (grams): default to one standard batch
+    setRunTargetQty(rec?.product?.isFilling ? String(rec.outputYield || 1000) : '100');
     setRunOverhead('0');
     setRunOverheadMode('FIXED');
     setIsRunModalOpen(true);
@@ -298,8 +306,8 @@ export const Manufacturing: React.FC<ManufacturingProps> = ({ isActive }) => {
   };
 
   // Recipe Component Row Handlers
-  const addRecipeRow = () => {
-    setRecipeItems([...recipeItems, { componentProductId: '', quantity: '', unit: 'KG' }]);
+  const addRecipeRow = (kind: 'RAW' | 'FILLING' = 'RAW') => {
+    setRecipeItems([...recipeItems, { componentProductId: '', quantity: '', unit: 'KG', kind }]);
   };
 
   const removeRecipeRow = (idx: number) => {
@@ -309,7 +317,7 @@ export const Manufacturing: React.FC<ManufacturingProps> = ({ isActive }) => {
   const updateRecipeRow = (idx: number, field: keyof RecipeRowItem, val: any) => {
     const updated = [...recipeItems];
     if (field === 'componentProductId') {
-      const comp = rawMaterials.find(r => r.id === val);
+      const comp = products.find(r => r.id === val);
       const isWeight = comp && (isGramUnit(comp.unit) || isKgUnit(comp.unit));
       const defaultUnit = isWeight ? 'KG' : (comp?.unit || 'Unit');
       updated[idx] = {
@@ -324,11 +332,14 @@ export const Manufacturing: React.FC<ManufacturingProps> = ({ isActive }) => {
   };
 
   // Open Create Recipe Modal
-  const openCreateRecipeModal = () => {
+  const openCreateRecipeModal = (mode?: unknown) => {
+    const isFillingMode = mode === 'FILLING';
+    setRecipeMode(isFillingMode ? 'FILLING' : 'PRODUCT');
+    setRecipeYieldUnit('KG');
     setEditingRecipe(null);
     setRecipeName('');
     setRecipeProductId('');
-    setRecipeYield('1');
+    setRecipeYield(isFillingMode ? '5' : '1');
     setRecipeOverhead('0');
     setRecipeOverheadMode('FIXED');
     setRecipeNotes('');
@@ -338,10 +349,20 @@ export const Manufacturing: React.FC<ManufacturingProps> = ({ isActive }) => {
 
   // Open Edit Recipe Modal
   const openEditRecipeModal = (recipe: Recipe) => {
+    const isFillingRecipe = Boolean(recipe.product?.isFilling);
+    setRecipeMode(isFillingRecipe ? 'FILLING' : 'PRODUCT');
     setEditingRecipe(recipe);
     setRecipeName(recipe.name);
     setRecipeProductId(recipe.productId);
-    setRecipeYield(String(recipe.outputYield || 1));
+    if (isFillingRecipe && isGramUnit(recipe.product?.unit)) {
+      const grams = recipe.outputYield || 0;
+      const inKg = grams >= 1000 && grams % 100 === 0;
+      setRecipeYieldUnit(inKg ? 'KG' : 'g');
+      setRecipeYield(inKg ? String(grams / 1000) : String(grams || 1));
+    } else {
+      setRecipeYieldUnit('KG');
+      setRecipeYield(String(recipe.outputYield || 1));
+    }
     setRecipeOverhead(String(recipe.estimatedOverheadCost || 0));
     setRecipeOverheadMode('FIXED');
     setRecipeNotes(recipe.notes || '');
@@ -354,6 +375,7 @@ export const Manufacturing: React.FC<ManufacturingProps> = ({ isActive }) => {
             rawMaterials.find((r) => r.id === it.componentProductId) ||
             products.find((p) => p.id === it.componentProductId);
 
+          const kind: 'RAW' | 'FILLING' = comp?.isFilling ? 'FILLING' : 'RAW';
           if (comp && isGramUnit(comp.unit)) {
             // Check if it was saved in KG
             const noteMatch = it.notes?.match(/^([\d.]+)\s*KG$/i);
@@ -361,27 +383,31 @@ export const Manufacturing: React.FC<ManufacturingProps> = ({ isActive }) => {
               return {
                 componentProductId: it.componentProductId,
                 quantity: noteMatch[1],
-                unit: 'KG'
+                unit: 'KG',
+                kind
               };
             }
             if (it.quantity >= 1000) {
               return {
                 componentProductId: it.componentProductId,
                 quantity: (it.quantity / 1000).toString(),
-                unit: 'KG'
+                unit: 'KG',
+                kind
               };
             }
             return {
               componentProductId: it.componentProductId,
               quantity: it.quantity.toString(),
-              unit: 'g'
+              unit: 'g',
+              kind
             };
           }
 
           return {
             componentProductId: it.componentProductId,
             quantity: it.quantity.toString(),
-            unit: comp?.unit || 'Unit'
+            unit: comp?.unit || 'Unit',
+            kind
           };
         })
       );
@@ -394,12 +420,26 @@ export const Manufacturing: React.FC<ManufacturingProps> = ({ isActive }) => {
   // Handle Save Recipe (Create or Update)
   const handleSaveRecipe = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!recipeName.trim() || !recipeProductId) {
-      setErrorMessage('Recipe name and finished product are required.');
+    const isFillingMode = recipeMode === 'FILLING';
+    // A new filling creates its own stock item on save, so it has no product yet
+    const isNewFilling = isFillingMode && !editingRecipe;
+    if (!recipeName.trim() || (!recipeProductId && !isNewFilling)) {
+      setErrorMessage(isFillingMode ? 'Filling name is required.' : 'Recipe name and finished product are required.');
+      return;
+    }
+
+    // Fillings are stocked in grams: convert the batch output to grams
+    const yieldNum = parseFloat(recipeYield || '1') || 0;
+    const outputYield = isFillingMode
+      ? Math.round(recipeYieldUnit === 'KG' ? yieldNum * 1000 : yieldNum)
+      : parseInt(recipeYield || '1', 10);
+    if (!outputYield || outputYield <= 0) {
+      setErrorMessage('Please enter a valid batch output.');
       return;
     }
 
     const validItems = recipeItems
+      .filter((i) => !(isFillingMode && i.kind === 'FILLING'))
       .filter((i) => i.componentProductId && parseFloat(i.quantity as any) > 0)
       .map((i) => {
         const comp =
@@ -420,31 +460,55 @@ export const Manufacturing: React.FC<ManufacturingProps> = ({ isActive }) => {
       return;
     }
 
+    let createdFillingId: string | null = null;
     try {
       setSubmittingRecipe(true);
       setErrorMessage(null);
 
+      let targetProductId = recipeProductId;
+      if (isNewFilling) {
+        // Create the filling's stock item (grams, internal only, never sold)
+        const filling = await ProductService.create({
+          sku: `FIL-${Date.now().toString(36).toUpperCase()}`,
+          name: recipeName.trim(),
+          category: 'Fillings',
+          unit: 'g',
+          unitPrice: 0,
+          costPrice: 0,
+          currentStock: 0,
+          minStockAlert: 1000,
+          isRawMaterial: true,
+          isFilling: true
+        });
+        createdFillingId = filling.id;
+        targetProductId = filling.id;
+      } else if (isFillingMode && editingRecipe?.product && editingRecipe.product.name !== recipeName.trim()) {
+        // Keep the filling's stock item name in step with its recipe name
+        await ProductService.update(editingRecipe.productId, { name: recipeName.trim() });
+      }
+
       if (editingRecipe) {
         await ManufacturingService.updateRecipe(editingRecipe.id, {
           name: recipeName.trim(),
-          productId: recipeProductId,
-          outputYield: parseInt(recipeYield || '1', 10),
+          productId: targetProductId,
+          outputYield,
           estimatedOverheadCost: computedRecipeOverhead,
           notes: recipeNotes.trim() || undefined,
           items: validItems
         });
-        setSuccessMessage(`BOM Recipe "${recipeName.trim()}" updated successfully!`);
+        setSuccessMessage(`${isFillingMode ? 'Filling' : 'BOM Recipe'} "${recipeName.trim()}" updated successfully!`);
       } else {
         await ManufacturingService.createRecipe({
           name: recipeName.trim(),
-          productId: recipeProductId,
-          outputYield: parseInt(recipeYield || '1', 10),
+          productId: targetProductId,
+          outputYield,
           estimatedOverheadCost: computedRecipeOverhead,
           notes: recipeNotes.trim() || undefined,
           items: validItems
         });
-        setSuccessMessage(`BOM Recipe "${recipeName.trim()}" created successfully!`);
+        setSuccessMessage(`${isFillingMode ? 'Filling' : 'BOM Recipe'} "${recipeName.trim()}" created successfully!`);
       }
+      createdFillingId = null;
 
       setIsRecipeModalOpen(false);
       setEditingRecipe(null);
@@ -456,6 +520,10 @@ export const Manufacturing: React.FC<ManufacturingProps> = ({ isActive }) => {
       setRecipeItems([{ componentProductId: '', quantity: '', unit: 'KG' }]);
       await loadAllData();
     } catch (err: any) {
+      // Don't leave an orphan filling stock item if its recipe failed to save
+      if (createdFillingId) {
+        await ProductService.delete(createdFillingId).catch(() => {});
+      }
       setErrorMessage(err.response?.data?.error || err.message || 'Failed to save BOM recipe.');
     } finally {
       setSubmittingRecipe(false);
@@ -503,7 +571,11 @@ export const Manufacturing: React.FC<ManufacturingProps> = ({ isActive }) => {
   }, [runOverhead, runOverheadMode, runRawMaterialCost]);
 
   // Raw materials list (ingredients & packaging)
-  const rawMaterials = products.filter(p => Boolean(p.isRawMaterial) || p.category.toLowerCase().includes('raw') || p.category.toLowerCase().includes('pack'));
+  const rawMaterials = products.filter(p => !p.isFilling && (Boolean(p.isRawMaterial) || p.category.toLowerCase().includes('raw') || p.category.toLowerCase().includes('pack')));
+  // Bakery fillings (made from raw materials, used as recipe components)
+  const fillings = products.filter(p => Boolean(p.isFilling));
+  const fillingRecipes = recipes.filter(r => Boolean(r.product?.isFilling));
+  const productRecipes = recipes.filter(r => !r.product?.isFilling);
   // Finished goods list (sellable products produced by manufacturing)
   const finishedGoods = products.filter(p => !p.isRawMaterial && !p.category.toLowerCase().includes('raw') && !p.category.toLowerCase().includes('pack'));
 
@@ -640,7 +712,7 @@ export const Manufacturing: React.FC<ManufacturingProps> = ({ isActive }) => {
       </div>
 
       {/* Clean Tab Navigator */}
-      <div className="flex flex-wrap sm:flex-nowrap items-center gap-1.5 p-1 bg-slate-100/80 rounded-2xl max-w-2xl border border-slate-200/60">
+      <div className="flex flex-wrap sm:flex-nowrap items-center gap-1.5 p-1 bg-slate-100/80 rounded-2xl max-w-3xl border border-slate-200/60">
         <button
           type="button"
           onClick={() => setActiveTab('RUNS')}
@@ -664,7 +736,20 @@ export const Manufacturing: React.FC<ManufacturingProps> = ({ isActive }) => {
           }`}
         >
           <Sparkles className="w-3.5 h-3.5" />
-          <span>BOM Recipes ({recipes.length})</span>
+          <span>BOM Recipes ({productRecipes.length})</span>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => setActiveTab('FILLINGS')}
+          className={`flex-1 py-2 px-3 rounded-xl text-xs font-bold transition flex items-center justify-center gap-1.5 whitespace-nowrap ${
+            activeTab === 'FILLINGS'
+              ? 'bg-white text-blue-600 shadow-2xs'
+              : 'text-slate-600 hover:text-slate-900'
+          }`}
+        >
+          <Croissant className="w-3.5 h-3.5" />
+          <span>Fillings ({fillings.length})</span>
         </button>
 
         <button
@@ -798,7 +883,7 @@ export const Manufacturing: React.FC<ManufacturingProps> = ({ isActive }) => {
       {/* Tab 2: BOM Recipes */}
       {activeTab === 'RECIPES' && (
         <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4 sm:gap-6">
-          {recipes.map((recipe) => (
+          {productRecipes.map((recipe) => (
             <div
               key={recipe.id}
               className="bg-white border border-slate-200/80 rounded-3xl p-5 shadow-2xs hover:shadow-sm transition flex flex-col justify-between"
@@ -877,8 +962,11 @@ export const Manufacturing: React.FC<ManufacturingProps> = ({ isActive }) => {
                           className="flex items-center justify-between text-xs py-1 px-2 rounded-lg bg-slate-50 border border-slate-100/80"
                         >
                           <div className="flex flex-col min-w-0 pr-2">
-                            <span className="font-medium text-slate-700 truncate max-w-[150px]">
-                              {item.componentProduct?.name || 'Raw Material'}
+                            <span className="font-medium text-slate-700 truncate max-w-[150px] flex items-center gap-1">
+                              {item.componentProduct?.isFilling && (
+                                <span className="px-1 py-0.2 rounded bg-amber-100 text-amber-800 text-[9px] font-bold uppercase shrink-0">Filling</span>
+                              )}
+                              <span className="truncate">{item.componentProduct?.name || 'Raw Material'}</span>
                             </span>
                             {isPerUnit && itemRate > 0 && (
                               <span className="text-[9px] text-slate-400">
@@ -964,7 +1052,7 @@ export const Manufacturing: React.FC<ManufacturingProps> = ({ isActive }) => {
             </div>
           ))}
 
-          {recipes.length === 0 && (
+          {productRecipes.length === 0 && (
             <div className="col-span-full py-16 text-center bg-white rounded-3xl border border-slate-200/80 p-8 space-y-3">
               <div className="w-12 h-12 rounded-2xl bg-blue-50 text-blue-600 mx-auto flex items-center justify-center">
                 <Sparkles className="w-6 h-6" />
@@ -979,6 +1067,153 @@ export const Manufacturing: React.FC<ManufacturingProps> = ({ isActive }) => {
               >
                 Create First BOM Recipe
               </button>
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* Tab: Bakery Fillings (made from raw materials, used in BOM recipes) */}
+      {activeTab === 'FILLINGS' && (
+        <div className="space-y-4">
+          <div className="bg-white border border-slate-200/80 rounded-3xl shadow-2xs px-5 py-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div>
+              <h2 className="text-sm font-bold text-slate-900 flex items-center gap-2">
+                <Croissant className="w-4 h-4 text-amber-600" />
+                Bun Fillings
+              </h2>
+              <p className="text-xs text-slate-400 mt-0.5">
+                Make fillings from raw materials, then add them to BOM recipes. Filling stock is kept in grams.
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => openCreateRecipeModal('FILLING')}
+              className="px-3.5 py-1.5 bg-amber-600 hover:bg-amber-700 text-white rounded-xl text-xs font-bold flex items-center gap-1.5 shadow-2xs transition self-start sm:self-auto"
+            >
+              <Plus className="w-3.5 h-3.5" />
+              <span>New Filling</span>
+            </button>
+          </div>
+
+          {fillings.length === 0 ? (
+            <div className="py-16 text-center bg-white rounded-3xl border border-slate-200/80 p-8 space-y-3">
+              <div className="w-12 h-12 rounded-2xl bg-amber-50 text-amber-600 mx-auto flex items-center justify-center">
+                <Croissant className="w-6 h-6" />
+              </div>
+              <h3 className="text-sm font-bold text-slate-900">No Fillings Yet</h3>
+              <p className="text-xs text-slate-500 max-w-sm mx-auto">
+                Create a filling (e.g. Coconut, Fish, Chocolate) from your raw materials. You can then make filling batches and use them in bun recipes.
+              </p>
+              <button
+                onClick={() => openCreateRecipeModal('FILLING')}
+                className="px-4 py-2 bg-amber-600 text-white text-xs font-bold rounded-xl shadow-xs"
+              >
+                Create First Filling
+              </button>
+            </div>
+          ) : (
+            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4 sm:gap-6">
+              {fillings.map((filling) => {
+                const fRecipe = fillingRecipes.find((r) => r.productId === filling.id);
+                const usedIn = productRecipes.filter((r) => r.items.some((it) => it.componentProductId === filling.id));
+                const isGram = isGramUnit(filling.unit);
+                const lowStock = filling.currentStock <= (filling.minStockAlert || 0);
+                return (
+                  <div
+                    key={filling.id}
+                    className="bg-white border border-slate-200/80 rounded-3xl p-5 shadow-2xs hover:shadow-sm transition flex flex-col justify-between"
+                  >
+                    <div>
+                      <div className="flex items-start justify-between mb-2.5 gap-2">
+                        <span className="font-mono text-xs font-bold px-2 py-0.5 bg-amber-50 text-amber-800 border border-amber-200/60 rounded-lg">
+                          {filling.sku}
+                        </span>
+                        {fRecipe && (
+                          <span className="text-[11px] font-bold text-slate-500 bg-slate-100 px-2 py-0.5 rounded-lg">
+                            Batch: {formatIngredientQty(fRecipe.outputYield, filling.unit)}
+                          </span>
+                        )}
+                      </div>
+
+                      <h3 className="text-base font-bold text-slate-900 leading-snug">{filling.name}</h3>
+
+                      <div className="grid grid-cols-2 gap-2 mt-3">
+                        <div className={`p-2.5 rounded-xl border ${lowStock ? 'bg-rose-50 border-rose-200' : 'bg-slate-50 border-slate-200/70'}`}>
+                          <span className="text-[10px] text-slate-500 font-bold uppercase block">In Stock</span>
+                          <span className={`font-mono font-bold text-sm ${lowStock ? 'text-rose-700' : 'text-slate-900'}`}>
+                            {formatIngredientQty(filling.currentStock, filling.unit)}
+                          </span>
+                        </div>
+                        <div className="p-2.5 rounded-xl border bg-slate-50 border-slate-200/70">
+                          <span className="text-[10px] text-slate-500 font-bold uppercase block">Cost / {isGram ? 'KG' : filling.unit}</span>
+                          <span className="font-mono font-bold text-sm text-slate-900">
+                            {formatMoney((filling.costPrice || 0) * (isGram ? 1000 : 1))}
+                          </span>
+                        </div>
+                      </div>
+
+                      <div className="mt-4 pt-3 border-t border-slate-100 space-y-1.5">
+                        <span className="text-[10px] font-bold text-slate-400 uppercase tracking-wider block">
+                          {fRecipe ? `Raw materials per batch (${formatIngredientQty(fRecipe.outputYield, filling.unit)}):` : 'No recipe defined'}
+                        </span>
+                        {fRecipe ? (
+                          <div className="space-y-1 max-h-40 overflow-y-auto pr-1">
+                            {fRecipe.items.map((item) => (
+                              <div
+                                key={item.id}
+                                className="flex items-center justify-between text-xs py-1 px-2 rounded-lg bg-slate-50 border border-slate-100/80"
+                              >
+                                <span className="font-medium text-slate-700 truncate max-w-[160px]">
+                                  {item.componentProduct?.name || 'Raw Material'}
+                                </span>
+                                <span className="font-mono font-bold text-slate-900">
+                                  {formatIngredientQty(item.quantity, item.componentProduct?.unit)}
+                                </span>
+                              </div>
+                            ))}
+                          </div>
+                        ) : (
+                          <p className="text-[11px] text-slate-400">Add a recipe to make batches of this filling.</p>
+                        )}
+                      </div>
+
+                      <p className="text-[11px] text-slate-500 mt-3">
+                        {usedIn.length > 0
+                          ? <>Used in: <strong className="text-slate-700">{usedIn.map((r) => r.name).join(', ')}</strong></>
+                          : 'Not used in any BOM recipe yet.'}
+                      </p>
+                    </div>
+
+                    <div className="mt-5 pt-3.5 border-t border-slate-100 flex items-center justify-end gap-1.5">
+                      {fRecipe && (
+                        <>
+                          <button
+                            onClick={() => openEditRecipeModal(fRecipe)}
+                            className="p-1.5 text-slate-400 hover:text-amber-600 rounded-lg hover:bg-slate-100 transition"
+                            title="Edit Filling Recipe"
+                          >
+                            <Pencil className="w-3.5 h-3.5" />
+                          </button>
+                          <button
+                            onClick={() => handleDeleteRecipe(fRecipe.id, fRecipe.name)}
+                            className="p-1.5 text-slate-400 hover:text-rose-600 rounded-lg hover:bg-slate-100 transition"
+                            title="Delete Filling Recipe"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                          <button
+                            onClick={() => openRunModalWithRecipe(fRecipe.id)}
+                            className="px-3.5 py-1.5 bg-amber-600 hover:bg-amber-700 active:scale-[0.98] text-white rounded-xl text-xs font-bold flex items-center gap-1 shadow-2xs transition"
+                          >
+                            <PackageCheck className="w-3.5 h-3.5" />
+                            <span>Make Batch</span>
+                          </button>
+                        </>
+                      )}
+                    </div>
+                  </div>
+                );
+              })}
             </div>
           )}
         </div>
@@ -1720,11 +1955,24 @@ export const Manufacturing: React.FC<ManufacturingProps> = ({ isActive }) => {
                   onChange={(e) => setRunRecipeId(e.target.value)}
                   className="w-full bg-slate-50 border border-slate-200 rounded-xl px-3.5 py-2.5 text-xs text-slate-800 focus:outline-none focus:ring-2 focus:ring-blue-500 font-medium"
                 >
-                  {recipes.map((r) => (
-                    <option key={r.id} value={r.id}>
-                      {r.name} ({r.code}) • Produces {r.product?.name}
-                    </option>
-                  ))}
+                  {productRecipes.length > 0 && (
+                    <optgroup label="Products">
+                      {productRecipes.map((r) => (
+                        <option key={r.id} value={r.id}>
+                          {r.name} ({r.code}) • Produces {r.product?.name}
+                        </option>
+                      ))}
+                    </optgroup>
+                  )}
+                  {fillingRecipes.length > 0 && (
+                    <optgroup label="Fillings">
+                      {fillingRecipes.map((r) => (
+                        <option key={r.id} value={r.id}>
+                          Filling: {r.name} ({r.code})
+                        </option>
+                      ))}
+                    </optgroup>
+                  )}
                 </select>
               </div>
 
@@ -1732,7 +1980,7 @@ export const Manufacturing: React.FC<ManufacturingProps> = ({ isActive }) => {
               <div className="grid grid-cols-2 gap-3">
                 <div>
                   <label className="text-xs font-bold text-slate-700 block mb-1.5">
-                    Target Finished Units *
+                    {activeRunRecipe?.product?.isFilling ? 'Filling to Make (grams) *' : 'Target Finished Units *'}
                   </label>
                   <input
                     type="number"
@@ -1743,7 +1991,9 @@ export const Manufacturing: React.FC<ManufacturingProps> = ({ isActive }) => {
                     className="w-full bg-slate-50 border border-slate-200 rounded-xl px-3.5 py-2 text-sm font-mono font-bold text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-500"
                   />
                   <span className="text-[10px] text-slate-400 mt-0.5 block">
-                    Unit: {activeRunRecipe?.product?.unit || 'Units'}
+                    {activeRunRecipe?.product?.isFilling
+                      ? `= ${formatIngredientQty(targetOutput || 0, activeRunRecipe.product.unit)}`
+                      : `Unit: ${activeRunRecipe?.product?.unit || 'Units'}`}
                   </span>
                 </div>
 
@@ -1819,7 +2069,7 @@ export const Manufacturing: React.FC<ManufacturingProps> = ({ isActive }) => {
                 <div className="p-3.5 bg-slate-50 rounded-2xl border border-slate-200/80 space-y-2">
                   <div className="flex items-center justify-between">
                     <span className="text-[11px] font-bold text-slate-600 uppercase tracking-wider">
-                      Materials Required for {targetOutput} Units:
+                      Materials Required for {activeRunRecipe.product?.isFilling ? formatIngredientQty(targetOutput, activeRunRecipe.product.unit) : `${targetOutput} Units`}:
                     </span>
                     <span className="text-[10px] font-bold text-blue-600 bg-blue-50 px-2 py-0.5 rounded-full">
                       Batch Multiplier: {multiplier.toFixed(2)}x
@@ -1957,12 +2207,16 @@ export const Manufacturing: React.FC<ManufacturingProps> = ({ isActive }) => {
                 </div>
                 <div>
                   <h2 className="text-sm sm:text-base font-bold text-slate-900">
-                    {editingRecipe ? `Edit Recipe: ${editingRecipe.name}` : 'Define BOM Recipe'}
+                    {recipeMode === 'FILLING'
+                      ? (editingRecipe ? `Edit Filling: ${editingRecipe.name}` : 'New Filling')
+                      : (editingRecipe ? `Edit Recipe: ${editingRecipe.name}` : 'Define BOM Recipe')}
                   </h2>
                   <p className="text-xs text-slate-500">
-                    {editingRecipe
-                      ? 'Update ingredients, yield, overhead, and formula specifications.'
-                      : 'Configure finished product recipe and raw materials.'}
+                    {recipeMode === 'FILLING'
+                      ? 'Raw materials used to make one batch of this filling.'
+                      : editingRecipe
+                      ? 'Update ingredients, fillings, yield, overhead, and formula specifications.'
+                      : 'Configure finished product recipe, raw materials and fillings.'}
                   </p>
                 </div>
               </div>
@@ -1980,18 +2234,47 @@ export const Manufacturing: React.FC<ManufacturingProps> = ({ isActive }) => {
             <form onSubmit={handleSaveRecipe} className="p-5 space-y-4 overflow-y-auto flex-1">
               <div>
                 <label className="text-xs font-bold text-slate-700 block mb-1">
-                  Recipe Name *
+                  {recipeMode === 'FILLING' ? 'Filling Name *' : 'Recipe Name *'}
                 </label>
                 <input
                   type="text"
                   required
                   value={recipeName}
                   onChange={(e) => setRecipeName(e.target.value)}
-                  placeholder="e.g. 500ml Bottled Water (Pack of 12)"
+                  placeholder={recipeMode === 'FILLING' ? 'e.g. Coconut Filling' : 'e.g. Fish Bun (Pack of 10)'}
                   className="w-full bg-slate-50 border border-slate-200 rounded-xl px-3.5 py-2 text-xs text-slate-800 focus:outline-none focus:ring-2 focus:ring-blue-500"
                 />
               </div>
 
+              {recipeMode === 'FILLING' ? (
+                <div>
+                  <label className="text-xs font-bold text-slate-700 block mb-1">
+                    Filling Made per Batch *
+                  </label>
+                  <div className="flex items-center gap-2">
+                    <input
+                      type="number"
+                      min="0.001"
+                      step="any"
+                      required
+                      value={recipeYield}
+                      onChange={(e) => setRecipeYield(e.target.value)}
+                      className="w-32 bg-slate-50 border border-slate-200 rounded-xl px-3 py-2 text-xs font-mono font-bold text-slate-800 focus:outline-none focus:ring-2 focus:ring-blue-500"
+                    />
+                    <select
+                      value={recipeYieldUnit}
+                      onChange={(e) => setRecipeYieldUnit(e.target.value as 'KG' | 'g')}
+                      className="w-20 bg-amber-50 border border-amber-200 text-amber-900 rounded-xl px-2 py-2 text-xs font-bold focus:outline-none focus:ring-2 focus:ring-amber-500 cursor-pointer"
+                    >
+                      <option value="KG">KG</option>
+                      <option value="g">g</option>
+                    </select>
+                    <span className="text-[11px] text-slate-500">
+                      Total weight of filling one batch of these raw materials makes.
+                    </span>
+                  </div>
+                </div>
+              ) : (
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
                   <label className="text-xs font-bold text-slate-700 block mb-1">
@@ -2026,6 +2309,7 @@ export const Manufacturing: React.FC<ManufacturingProps> = ({ isActive }) => {
                   />
                 </div>
               </div>
+              )}
 
               {/* Recipe Items Table */}
               <div className="space-y-2 pt-2 border-t border-slate-100">
@@ -2052,7 +2336,7 @@ export const Manufacturing: React.FC<ManufacturingProps> = ({ isActive }) => {
                     </button>
                     <button
                       type="button"
-                      onClick={addRecipeRow}
+                      onClick={() => addRecipeRow('RAW')}
                       className="text-xs font-bold text-blue-600 hover:text-blue-700 flex items-center gap-1 bg-blue-50 px-2.5 py-1 rounded-xl border border-blue-100 transition"
                     >
                       <Plus className="w-3.5 h-3.5" />
@@ -2063,6 +2347,7 @@ export const Manufacturing: React.FC<ManufacturingProps> = ({ isActive }) => {
 
                 <div className="space-y-2.5">
                   {recipeItems.map((row, idx) => {
+                    if ((row.kind || 'RAW') !== 'RAW') return null;
                     const selectedComp = rawMaterials.find(p => p.id === row.componentProductId);
                     const isWeight = selectedComp && isWeightUnit(selectedComp.unit);
                     const numQty = parseFloat(row.quantity as string) || 0;
@@ -2116,7 +2401,7 @@ export const Manufacturing: React.FC<ManufacturingProps> = ({ isActive }) => {
                             </span>
                           )}
 
-                          {recipeItems.length > 1 && (
+                          {recipeItems.filter((r) => (r.kind || 'RAW') === 'RAW').length > 1 && (
                             <button
                               type="button"
                               onClick={() => removeRecipeRow(idx)}
@@ -2146,6 +2431,120 @@ export const Manufacturing: React.FC<ManufacturingProps> = ({ isActive }) => {
                   })}
                 </div>
               </div>
+
+              {/* Fillings used in this recipe (finished products only) */}
+              {recipeMode === 'PRODUCT' && (
+                <div className="space-y-2 pt-2 border-t border-slate-100">
+                  <div className="flex items-center justify-between">
+                    <div>
+                      <label className="text-xs font-bold text-slate-700 uppercase tracking-wider flex items-center gap-1.5">
+                        <Croissant className="w-3.5 h-3.5 text-amber-600" />
+                        Fillings
+                      </label>
+                      <span className="text-[10px] text-slate-400">
+                        Fillings used per batch (optional)
+                      </span>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => addRecipeRow('FILLING')}
+                      disabled={fillings.length === 0}
+                      className="text-xs font-bold text-amber-700 hover:text-amber-800 flex items-center gap-1 bg-amber-50 px-2.5 py-1 rounded-xl border border-amber-200 transition disabled:opacity-50 disabled:cursor-not-allowed"
+                      title={fillings.length === 0 ? 'Create fillings in the Fillings tab first' : 'Add a filling'}
+                    >
+                      <Plus className="w-3.5 h-3.5" />
+                      <span>Add Filling</span>
+                    </button>
+                  </div>
+
+                  {fillings.length === 0 ? (
+                    <p className="text-[11px] text-slate-400">
+                      No fillings yet. Create them in the <strong>Fillings</strong> tab to use them here.
+                    </p>
+                  ) : !recipeItems.some((r) => r.kind === 'FILLING') ? (
+                    <p className="text-[11px] text-slate-400">No fillings added. Tap "Add Filling" to include one.</p>
+                  ) : null}
+
+                  <div className="space-y-2.5">
+                    {recipeItems.map((row, idx) => {
+                      if (row.kind !== 'FILLING') return null;
+                      const selectedFilling = fillings.find((f) => f.id === row.componentProductId);
+                      const isWeight = !selectedFilling || isWeightUnit(selectedFilling.unit);
+                      const numQty = parseFloat(row.quantity as string) || 0;
+                      return (
+                        <div key={idx} className="p-2.5 bg-amber-50/50 rounded-2xl border border-amber-200/70 space-y-1.5">
+                          <div className="flex items-center gap-2">
+                            <select
+                              value={row.componentProductId}
+                              onChange={(e) => updateRecipeRow(idx, 'componentProductId', e.target.value)}
+                              className="flex-1 bg-white border border-slate-200 rounded-lg px-2.5 py-1.5 text-xs text-slate-800 focus:outline-none focus:ring-2 focus:ring-amber-500 font-medium"
+                            >
+                              <option value="">Select Filling...</option>
+                              {fillings.map((f) => (
+                                <option key={f.id} value={f.id}>
+                                  {f.name} • Stock: {formatIngredientQty(f.currentStock, f.unit)}
+                                </option>
+                              ))}
+                            </select>
+
+                            <div className="w-24">
+                              <input
+                                type="number"
+                                step="any"
+                                min="0.0001"
+                                required
+                                value={row.quantity}
+                                onChange={(e) => updateRecipeRow(idx, 'quantity', e.target.value)}
+                                placeholder={isWeight ? 'e.g. 1.5' : 'Qty'}
+                                className="w-full bg-white border border-slate-200 rounded-lg px-2.5 py-1.5 text-xs font-mono font-bold text-slate-800 focus:outline-none focus:ring-2 focus:ring-amber-500 text-center"
+                              />
+                            </div>
+
+                            {isWeight ? (
+                              <select
+                                value={row.unit || 'KG'}
+                                onChange={(e) => updateRecipeRow(idx, 'unit', e.target.value)}
+                                className="w-20 bg-amber-50 border border-amber-200 text-amber-900 rounded-lg px-2 py-1.5 text-xs font-bold focus:outline-none focus:ring-2 focus:ring-amber-500 cursor-pointer"
+                                title="Recipe unit (KG or g)"
+                              >
+                                <option value="KG">KG</option>
+                                <option value="g">g</option>
+                              </select>
+                            ) : (
+                              <span className="w-16 px-2 py-1.5 bg-slate-100 text-slate-600 rounded-lg text-xs font-semibold text-center shrink-0">
+                                {selectedFilling?.unit || 'Unit'}
+                              </span>
+                            )}
+
+                            <button
+                              type="button"
+                              onClick={() => removeRecipeRow(idx)}
+                              className="p-1.5 text-slate-400 hover:text-rose-600 rounded-lg transition"
+                              title="Remove filling"
+                            >
+                              <X className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
+
+                          {selectedFilling && numQty > 0 && isGramUnit(selectedFilling.unit) && (
+                            <div className="text-[11px] font-medium text-amber-900 bg-amber-50 px-2.5 py-1 rounded-xl flex items-center justify-between border border-amber-100">
+                              <span>
+                                Per batch: <strong>{row.quantity} {row.unit || 'KG'}</strong>
+                                {parseInt(recipeYield || '0', 10) > 0 && (
+                                  <> • per piece: <strong>{formatIngredientQty(convertToInventoryBaseQty(numQty, row.unit || 'KG', selectedFilling.unit) / parseInt(recipeYield, 10), selectedFilling.unit)}</strong></>
+                                )}
+                              </span>
+                              <span className="font-mono font-bold text-amber-700">
+                                {row.unit === 'g' ? 'Direct Grams' : `= ${(numQty * 1000).toLocaleString()} g`}
+                              </span>
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
 
               {/* Overhead & Remarks */}
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-2 border-t border-slate-100">
