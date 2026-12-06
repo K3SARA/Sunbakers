@@ -2932,6 +2932,7 @@ app.get('/api/lorries/:id/current-loading', async (req: Request, res: Response) 
 app.post('/api/lorries/:id/bills', async (req: Request, res: Response) => {
   const { id: lorryId } = req.params;
   const {
+    routeId: requestedRouteId, // Route the rep selected on the mobile app (optional)
     orderNumber: clientOrderNumber,
     paperBillNumber,
     customerId,
@@ -2993,6 +2994,13 @@ app.post('/api/lorries/:id/bills', async (req: Request, res: Response) => {
       });
 
       const customer = await tx.customer.findUniqueOrThrow({ where: { id: customerId } });
+
+      // Route selected by the rep on the mobile app (ignored if it no longer exists)
+      let billRouteId: string | null = null;
+      if (typeof requestedRouteId === 'string' && requestedRouteId.trim()) {
+        const selectedRoute = await tx.route.findUnique({ where: { id: requestedRouteId.trim() } });
+        if (selectedRoute) billRouteId = selectedRoute.id;
+      }
 
       // Find current active loading sheet for this lorry
       let activeLoading = await tx.lorryLoading.findFirst({
@@ -3243,7 +3251,7 @@ app.post('/api/lorries/:id/bills', async (req: Request, res: Response) => {
           paperBillNumber: paperBillNumber?.trim() || null,
           customerId,
           lorryId,
-          routeId: lorry.routeId || customer.routeId || null,
+          routeId: billRouteId || lorry.routeId || customer.routeId || null,
           status: 'DELIVERED',
           paymentStatus,
           paymentMethod: paymentMethod || 'CASH',

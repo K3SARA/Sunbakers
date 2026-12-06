@@ -48,6 +48,7 @@ interface RepDirectReturnModalProps {
   products: Product[];
   lorryId: string;
   lorry?: Lorry | null;
+  routeId?: string;
   onReturnRecorded: (order: Order, creditAmount: number, customerId: string) => void;
 }
 
@@ -67,6 +68,7 @@ export const RepDirectReturnModal: React.FC<RepDirectReturnModalProps> = ({
   products,
   lorryId,
   lorry,
+  routeId,
   onReturnRecorded
 }) => {
   const { formatMoney } = useCurrency();
@@ -310,6 +312,7 @@ export const RepDirectReturnModal: React.FC<RepDirectReturnModalProps> = ({
         customerId: activeCustomer.id,
         items: [], // Direct return collection has 0 sales items
         returnItems: returnItemsPayload,
+        routeId: routeId || undefined,
         paymentMethod: 'CREDIT' as const,
         cashReceived: 0,
         notes: notes.trim()

@@ -179,6 +179,7 @@ export function buildOptimisticOrder(params: {
     chequeNumber?: string;
     bankName?: string;
     chequeDate?: string;
+    routeId?: string;
     items: { productId: string; quantity: number; freeQuantity?: number; unitPrice?: number }[];
     returnItems?: { productId: string; quantity: number; unitPrice?: number; returnType: 'DAMAGE' | 'RESALE'; reason?: string }[];
   };
@@ -241,7 +242,7 @@ export function buildOptimisticOrder(params: {
     customer,
     lorryId: lorry?.id || null,
     lorry: lorry || null,
-    routeId: lorry?.routeId || customer.routeId || null,
+    routeId: payload.routeId || lorry?.routeId || customer.routeId || null,
     status: 'DELIVERED',
     paymentStatus,
     paymentMethod: payload.paymentMethod,

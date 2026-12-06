@@ -33,8 +33,8 @@ import {
   WifiOff,
   CloudUpload
 } from 'lucide-react';
-import { Customer, Product, Lorry, Order, User, RepTargetProgress, Expense, CustomerPayment, CustomerBilledProduct, BilledProductSourceOrder } from '../types';
-import { CustomerService, LorryService, ProductService, OrderService, AuthService, ExpenseService } from '../services/api';
+import { Customer, Product, Lorry, Order, Route, User, RepTargetProgress, Expense, CustomerPayment, CustomerBilledProduct, BilledProductSourceOrder } from '../types';
+import { CustomerService, LorryService, ProductService, OrderService, AuthService, ExpenseService, RouteService } from '../services/api';
 import {
   OfflineCache,
   OfflineQueue,
@@ -160,6 +160,13 @@ export const RepBilling: React.FC<RepBillingProps> = ({
   const [notes] = useState<string>('');
   const [submitting, setSubmitting] = useState<boolean>(false);
   const [checkoutSuccessOrder, setCheckoutSuccessOrder] = useState<Order | null>(null);
+
+  // Route chosen by the rep on the phone (defaults to the lorry's assigned route)
+  const routeStorageKey = `sb_rep_selected_route_${user?.id || 'default'}`;
+  const [routes, setRoutes] = useState<Route[]>(() => OfflineCache.load<Route[]>('routes', []));
+  const [selectedRouteId, setSelectedRouteId] = useState<string>(() => {
+    try { return localStorage.getItem(routeStorageKey) || ''; } catch { return ''; }
+  });
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
 
   // Offline-First & Auto-Sync State
@@ -643,11 +650,14 @@ export const RepBilling: React.FC<RepBillingProps> = ({
     try {
       if (!silent) setLoading(true);
       else setIsRefreshingLive(true);
-      const [custList, prodList, lorryList] = await Promise.all([
+      const [custList, prodList, lorryList, routeList] = await Promise.all([
         CustomerService.getAll(),
         ProductService.getAll(),
-        LorryService.getAll()
+        LorryService.getAll(),
+        RouteService.getAll().catch(() => OfflineCache.load<Route[]>('routes', []))
       ]);
+      OfflineCache.save('routes', routeList);
+      setRoutes(routeList);
 
       const activeProds = prodList.filter(p => !p.isRawMaterial);
       OfflineCache.save('customers', custList);
@@ -672,6 +682,7 @@ export const RepBilling: React.FC<RepBillingProps> = ({
         const cachedCusts = OfflineCache.load<Customer[]>('customers', []);
         const cachedProds = OfflineCache.load<Product[]>('products', []);
         const cachedLorries = OfflineCache.load<Lorry[]>('lorries', []);
+        setRoutes(OfflineCache.load<Route[]>('routes', []));
         setCustomers(cachedCusts);
         setProducts(cachedProds);
         setLorries(cachedLorries);
@@ -803,11 +814,37 @@ export const RepBilling: React.FC<RepBillingProps> = ({
     return Array.from(map.values());
   }, [customerBilledProducts, cart]);
 
-  // Customers strictly assigned to this lorry's route
+  // Active route: the rep's own choice if it still exists, otherwise the lorry's assigned route
+  const activeRouteId = useMemo(() => {
+    if (selectedRouteId && (routes.length === 0 || routes.some(r => r.id === selectedRouteId))) {
+      return selectedRouteId;
+    }
+    return selectedLorry?.routeId || '';
+  }, [selectedRouteId, routes, selectedLorry]);
+
+  const activeRoute = useMemo(() => {
+    return routes.find(r => r.id === activeRouteId) ||
+      (selectedLorry?.route && selectedLorry.route.id === activeRouteId ? selectedLorry.route : null);
+  }, [routes, activeRouteId, selectedLorry]);
+
+  const handleRouteChange = (routeId: string) => {
+    setSelectedRouteId(routeId);
+    try {
+      if (routeId) localStorage.setItem(routeStorageKey, routeId);
+      else localStorage.removeItem(routeStorageKey);
+    } catch {
+      // ignore storage errors
+    }
+    // The selected customer belongs to the previous route; start fresh on the new one
+    setSelectedCustomerId('');
+    setCustomerSearch('');
+  };
+
+  // Customers on the route the rep selected
   const routeCustomers = useMemo(() => {
-    if (!selectedLorry?.routeId) return [];
-    return customers.filter(c => c.routeId === selectedLorry.routeId);
-  }, [customers, selectedLorry]);
+    if (!activeRouteId) return [];
+    return customers.filter(c => c.routeId === activeRouteId);
+  }, [customers, activeRouteId]);
 
   // Filtered customers (supports All vs Has Outstanding filter, strictly for this lorry's route)
   const filteredCustomers = useMemo(() => {
@@ -1251,8 +1288,8 @@ export const RepBilling: React.FC<RepBillingProps> = ({
 
   // Checkout submission
   const handleFinalCheckout = async () => {
-    if (!selectedLorry?.routeId) {
-      setErrorMessage(`Lorry ${selectedLorry?.vehicleNumber || 'Selected'} has no assigned route. Please ask an administrator to assign a route in Settings > Fleet before billing.`);
+    if (!activeRouteId) {
+      setErrorMessage('Please select a route before billing.');
       setCurrentStep(1);
       return;
     }
@@ -1332,7 +1369,8 @@ export const RepBilling: React.FC<RepBillingProps> = ({
         discountAmount: billDiscountAmount,
         discountPercentage: effectiveBillDiscountPercent,
         notes: notes.trim() || undefined,
-        settlePreviousBills: previousBillsPayload
+        settlePreviousBills: previousBillsPayload,
+        routeId: activeRouteId || undefined
       };
 
       if (paymentMethod === 'CHEQUE') {
@@ -1482,7 +1520,7 @@ export const RepBilling: React.FC<RepBillingProps> = ({
               {user?.fullName || 'Route Rep'}
             </h1>
             <p className="text-[10px] text-slate-500 font-medium truncate">
-              {selectedLorry?.vehicleNumber || 'Route Lorry'} {selectedLorry?.route ? `• ${selectedLorry.route.code}` : ''}
+              {selectedLorry?.vehicleNumber || 'Route Lorry'} {activeRoute ? `• ${activeRoute.code || activeRoute.name}` : ''}
             </p>
           </div>
         </div>
@@ -1629,41 +1667,50 @@ export const RepBilling: React.FC<RepBillingProps> = ({
               </div>
             ) : null}
 
-            {/* Route Guard: If Lorry has no route assigned, block billing */}
-            {!selectedLorry?.routeId ? (
+            {/* Route Selector: rep chooses which route's customers to work on */}
+            <label className="flex items-center gap-2 px-3 py-2 bg-blue-50 border border-blue-200/80 rounded-xl text-xs">
+              <Compass className="w-4 h-4 text-blue-600 shrink-0" />
+              <span className="font-bold text-blue-950 shrink-0">Route:</span>
+              <div className="relative flex-1 min-w-0">
+                <select
+                  value={activeRouteId}
+                  onChange={(e) => handleRouteChange(e.target.value)}
+                  className="w-full appearance-none bg-white border border-blue-200 rounded-lg pl-2.5 pr-7 py-1.5 text-xs font-bold text-blue-950 truncate focus:outline-none focus:ring-2 focus:ring-blue-500 cursor-pointer"
+                  title="Select the route you are working on"
+                >
+                  {!activeRouteId && <option value="">Select a route...</option>}
+                  {routes.map((r) => (
+                    <option key={r.id} value={r.id}>
+                      {r.name}{r.code ? ` (${r.code})` : ''}{r.id === selectedLorry?.routeId ? ' • Assigned' : ''}
+                    </option>
+                  ))}
+                  {activeRoute && !routes.some((r) => r.id === activeRoute.id) && (
+                    <option value={activeRoute.id}>{activeRoute.name}</option>
+                  )}
+                </select>
+                <ChevronDown className="w-3.5 h-3.5 text-blue-700 absolute right-2 top-1/2 -translate-y-1/2 pointer-events-none" />
+              </div>
+              <span className="text-[11px] font-bold text-blue-700 shrink-0 font-mono">
+                {routeCustomers.length} Shops
+              </span>
+            </label>
+
+            {!activeRouteId ? (
               <div className="p-6 text-center bg-amber-50 border-2 border-amber-300 rounded-2xl space-y-3 shadow-xs my-2 animate-fadeIn">
                 <div className="w-12 h-12 rounded-full bg-amber-100 text-amber-700 flex items-center justify-center mx-auto">
-                  <AlertTriangle className="w-6 h-6 stroke-[2.5]" />
+                  <Compass className="w-6 h-6 stroke-[2.5]" />
                 </div>
                 <div>
-                  <h3 className="text-sm font-bold text-amber-950">Lorry Has No Assigned Route</h3>
+                  <h3 className="text-sm font-bold text-amber-950">Select a Route</h3>
                   <p className="text-xs text-amber-800 mt-1 max-w-md mx-auto">
-                    Lorry <span className="font-mono font-bold text-slate-900">{selectedLorry?.vehicleNumber || 'Selected Vehicle'}</span> has no route assigned yet. Customer billing is strictly isolated by route.
-                  </p>
-                  <p className="text-[11px] text-amber-700 mt-2 font-semibold">
-                    Please contact an administrator to assign a route in <strong>Settings &gt; Fleet Management</strong> before billing customers.
+                    {routes.length > 0
+                      ? 'Choose the route you are working on today from the Route menu above to see its customers.'
+                      : 'No routes are available yet. Please ask an administrator to create routes.'}
                   </p>
                 </div>
               </div>
             ) : (
               <>
-                {/* Route Header Badge */}
-                <div className="flex items-center justify-between px-3 py-2 bg-blue-50 border border-blue-200/80 rounded-xl text-xs">
-                  <div className="flex items-center gap-1.5 min-w-0">
-                    <Compass className="w-4 h-4 text-blue-600 shrink-0" />
-                    <span className="font-bold text-blue-950 truncate">
-                      Route: {selectedLorry.route?.name || selectedLorry.route?.code || 'Assigned Route'}
-                    </span>
-                    {selectedLorry.route?.code && (
-                      <span className="px-1.5 py-0.2 bg-blue-200/70 text-blue-800 text-[10px] font-mono font-bold rounded">
-                        {selectedLorry.route.code}
-                      </span>
-                    )}
-                  </div>
-                  <span className="text-[11px] font-bold text-blue-700 shrink-0 font-mono">
-                    {routeCustomers.length} Shops
-                  </span>
-                </div>
 
                 {/* Ultra-Clean Quick Direct Actions Hub for Reps */}
                 <div className="grid grid-cols-2 gap-2 sm:gap-3">
@@ -1732,7 +1779,7 @@ export const RepBilling: React.FC<RepBillingProps> = ({
                       type="text"
                       value={customerSearch}
                       onChange={e => setCustomerSearch(e.target.value)}
-                      placeholder={`Search customer on ${selectedLorry.route?.name || 'route'}...`}
+                      placeholder={`Search customer on ${activeRoute?.name || 'route'}...`}
                       className="w-full bg-white border border-slate-200 rounded-xl pl-9 pr-8 py-2 text-xs font-medium text-slate-800 placeholder-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-500 shadow-2xs"
                     />
                     {customerSearch && (
@@ -1750,7 +1797,7 @@ export const RepBilling: React.FC<RepBillingProps> = ({
                     type="button"
                     onClick={() => setShowAddCustomerModal(true)}
                     className="px-3 py-2 bg-blue-600 hover:bg-blue-700 active:scale-95 text-white rounded-xl text-xs font-bold flex items-center gap-1.5 shadow-2xs transition shrink-0 cursor-pointer"
-                    title={`Add New Customer to ${selectedLorry.route?.name || 'this route'}`}
+                    title={`Add New Customer to ${activeRoute?.name || 'this route'}`}
                   >
                     <Plus className="w-4 h-4 stroke-[3]" />
                     <span className="hidden sm:inline">Add Customer</span>
@@ -1806,8 +1853,8 @@ export const RepBilling: React.FC<RepBillingProps> = ({
                       <p className="text-xs font-bold text-slate-800">No customer found on this route</p>
                       <p className="text-[11px] text-slate-400 mt-0.5">
                         {customerSearch
-                          ? `No customer matches "${customerSearch}" on ${selectedLorry.route?.name || 'this route'}`
-                          : `No customers registered for ${selectedLorry.route?.name || 'this route'}.`}
+                          ? `No customer matches "${customerSearch}" on ${activeRoute?.name || 'this route'}`
+                          : `No customers registered for ${activeRoute?.name || 'this route'}.`}
                       </p>
                     </div>
                     <button
@@ -4135,7 +4182,7 @@ export const RepBilling: React.FC<RepBillingProps> = ({
         customer={null}
         isOpen={showAddCustomerModal}
         onClose={() => setShowAddCustomerModal(false)}
-        defaultRouteId={selectedLorry?.routeId || user?.lorry?.routeId || undefined}
+        defaultRouteId={activeRouteId || user?.lorry?.routeId || undefined}
         onSaved={async (newCust) => {
           try {
             const updatedList = await CustomerService.getAll();
@@ -4913,6 +4960,7 @@ export const RepBilling: React.FC<RepBillingProps> = ({
         products={products}
         lorryId={selectedLorryId || user?.lorryId || ''}
         lorry={selectedLorry}
+        routeId={activeRouteId || undefined}
         onReturnRecorded={handleDirectReturnRecorded}
       />
 
