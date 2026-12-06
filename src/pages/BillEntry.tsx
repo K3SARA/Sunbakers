@@ -1256,9 +1256,9 @@ export const BillEntry: React.FC<BillEntryProps> = ({ onViewInvoice, isActive = 
                   <tr className="border-b border-slate-200 bg-slate-50/90 text-[10px] font-bold text-slate-400 uppercase tracking-wider">
                     <th className="py-2.5 px-3 w-10 text-center">#</th>
                     <th className="py-2.5 px-3 min-w-[240px]">Product Item</th>
-                    <th className="py-2.5 px-2 w-24 text-center">Paid Qty</th>
-                    <th className="py-2.5 px-2 w-24 text-center">Free Promo</th>
-                    <th className="py-2.5 px-2 w-20 text-center">Disc %</th>
+                    <th className="py-2.5 px-2 w-24 min-w-[88px] text-center">Paid Qty</th>
+                    <th className="py-2.5 px-2 w-24 min-w-[88px] text-center">Free Promo</th>
+                    <th className="py-2.5 px-2 w-20 min-w-[80px] text-center">Disc %</th>
                     <th className="py-2.5 px-3 w-32 text-right whitespace-nowrap">Line Total</th>
                     <th className="py-2.5 px-2 w-16 text-center"></th>
                   </tr>
@@ -1316,7 +1316,7 @@ export const BillEntry: React.FC<BillEntryProps> = ({ onViewInvoice, isActive = 
                             placeholder="1"
                             title="Billed / Paid Quantity"
                             required
-                            className="w-full bg-white border border-slate-200 rounded-xl px-2 py-2 text-xs font-bold text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-500 text-center font-mono shadow-2xs"
+                            className="w-full bg-white border border-slate-200 rounded-xl px-2 py-2 text-sm font-bold text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-500 text-center font-mono shadow-2xs [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none"
                           />
                         </td>
 
@@ -1331,7 +1331,7 @@ export const BillEntry: React.FC<BillEntryProps> = ({ onViewInvoice, isActive = 
                               onChange={(e) => updateItemRow(index, 'freeQuantity', parseInt(e.target.value, 10) || 0)}
                               placeholder="0"
                               title="Promotional Free Issue (Cost: Rs. 0.00)"
-                              className="w-full bg-purple-50/70 border border-purple-200 text-purple-900 rounded-xl px-2 py-2 text-xs font-bold focus:outline-none focus:ring-2 focus:ring-purple-500 text-center font-mono shadow-2xs"
+                              className="w-full bg-purple-50/70 border border-purple-200 text-purple-900 rounded-xl px-2 py-2 text-sm font-bold focus:outline-none focus:ring-2 focus:ring-purple-500 text-center font-mono shadow-2xs [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none"
                             />
                             {Boolean(hasScheme && item.quantity > 0) ? (
                               <span className="absolute -top-2 right-1 px-1 bg-purple-600 text-[8px] font-bold text-white rounded shadow-2xs pointer-events-none">
@@ -1352,7 +1352,7 @@ export const BillEntry: React.FC<BillEntryProps> = ({ onViewInvoice, isActive = 
                             onChange={(e) => updateItemRow(index, 'discountPercent', parseFloat(e.target.value) || 0)}
                             placeholder="0%"
                             title="Item discount percentage"
-                            className={`w-full border rounded-xl px-2 py-2 text-xs font-bold text-center focus:outline-none focus:ring-2 font-mono shadow-2xs ${hasDiscount
+                            className={`w-full border rounded-xl px-2 py-2 text-sm font-bold text-center focus:outline-none focus:ring-2 font-mono shadow-2xs [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none ${hasDiscount
                               ? 'bg-emerald-100/70 border-emerald-300 text-emerald-900 focus:ring-emerald-500'
                               : 'bg-white border-slate-200 text-slate-700 focus:ring-blue-500 placeholder:text-slate-400'
                               }`}
