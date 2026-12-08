@@ -37,13 +37,14 @@ export const AppContent: React.FC = () => {
   const [currentUser, setCurrentUser] = useState<User | null>(() => {
     try {
       const saved = localStorage.getItem('distributor_auth_user');
-      if (saved && isSessionExpired()) {
-        // Idle for 30+ minutes since last use (app was closed or in the background)
+      const parsed: User | null = saved ? JSON.parse(saved) : null;
+      if (parsed && parsed.role !== 'REP' && isSessionExpired()) {
+        // Admin idle for 30+ minutes since last use (app was closed or in the background)
         localStorage.removeItem('distributor_auth_user');
         clearActivity();
         return null;
       }
-      return saved ? JSON.parse(saved) : null;
+      return parsed;
     } catch {
       return null;
     }
@@ -66,8 +67,9 @@ export const AppContent: React.FC = () => {
     setCurrentUser(user);
   };
 
-  // Auto log out after 30 minutes without any interaction
-  const { secondsLeft: idleSecondsLeft, stayActive } = useIdleLogout(!!currentUser, handleLogout);
+  // Auto log out admins after 30 minutes without any interaction (reps stay logged in
+  // so their live location tracking keeps running while driving)
+  const { secondsLeft: idleSecondsLeft, stayActive } = useIdleLogout(!!currentUser && currentUser.role !== 'REP', handleLogout);
   const idleWarning = idleSecondsLeft !== null ? (
     <div className="fixed inset-x-0 bottom-4 z-[9999] flex justify-center px-4 pointer-events-none">
       <div role="alert" className="pointer-events-auto flex items-center gap-3 bg-slate-900 text-white text-xs sm:text-sm rounded-xl shadow-2xl px-4 py-3">
@@ -90,12 +92,7 @@ export const AppContent: React.FC = () => {
 
   // 2. Route Sales Rep: Render dedicated Mobile Rep Portal (Separate from desktop)
   if (currentUser.role === 'REP') {
-    return (
-      <>
-        <RepMobilePortal user={currentUser} onLogout={handleLogout} />
-        {idleWarning}
-      </>
-    );
+    return <RepMobilePortal user={currentUser} onLogout={handleLogout} />;
   }
 
   const bottomNavItems = [
