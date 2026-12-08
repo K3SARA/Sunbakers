@@ -187,6 +187,7 @@ model Order {
   customer        Customer @relation(fields: [customerId], references: [id])
   lorryId         String?
   lorry           Lorry?   @relation(fields: [lorryId], references: [id])
+  repId           String? // Rep (User) who made this bill; returns on it reduce this rep's sales
   routeId         String?
   route           Route?   @relation(fields: [routeId], references: [id])
   status          String   @default("DELIVERED") // PENDING, DELIVERED, CANCELLED
@@ -214,6 +215,8 @@ model Order {
   items       OrderItem[]
   returns     OrderReturn[]
   allocations BillPaymentAllocation[]
+
+  @@index([repId])
 }
 
 model OrderItem {
@@ -240,13 +243,15 @@ model OrderReturn {
   returnType        String   @default("DAMAGE") // "DAMAGE" (market return/expired) or "RESALE" (good condition)
   reason            String? // Return reason description
   sourceOrderId     String? // Original bill ID where the returned product was sold
-  attributedLorryId String? // Original billed lorry/rep ID whose sales value is reduced
+  attributedLorryId String? // Original billed lorry ID (kept for older records)
+  attributedRepId   String? // Rep (User) who made the original bill; this return reduces their sales
   createdAt         DateTime @default(now())
 
   @@index([orderId])
   @@index([productId])
   @@index([sourceOrderId])
   @@index([attributedLorryId])
+  @@index([attributedRepId])
 }
 
 // --------------------------------------------------------

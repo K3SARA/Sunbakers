@@ -1156,7 +1156,7 @@ export const RepBilling: React.FC<RepBillingProps> = ({
           reason: returnReason.trim() || (returnType === 'DAMAGE' ? 'Stale / Expired' : 'Good Resellable'),
           sourceOrderId: sourceOrd?.orderId,
           sourceOrderLabel: sourceOrd
-            ? `${sourceOrd.paperBillNumber || sourceOrd.orderNumber}${sourceOrd.vehicleNumber ? ` • ${sourceOrd.vehicleNumber}` : ''}`
+            ? `${sourceOrd.paperBillNumber || sourceOrd.orderNumber}${(sourceOrd.repName || sourceOrd.vehicleNumber) ? ` • ${sourceOrd.repName || sourceOrd.vehicleNumber}` : ''}`
             : undefined
         }
       ];
@@ -1387,7 +1387,8 @@ export const RepBilling: React.FC<RepBillingProps> = ({
         discountPercentage: effectiveBillDiscountPercent,
         notes: notes.trim() || undefined,
         settlePreviousBills: previousBillsPayload,
-        routeId: activeRouteId || undefined
+        routeId: activeRouteId || undefined,
+        repId: user?.id || undefined
       };
 
       if (paymentMethod === 'CHEQUE') {
@@ -3701,7 +3702,7 @@ export const RepBilling: React.FC<RepBillingProps> = ({
                           #{sources[0].paperBillNumber || sources[0].orderNumber}
                         </span>
                         <span className="text-[10px] font-semibold text-amber-700 bg-amber-50 px-2 py-0.5 rounded-md border border-amber-200/70">
-                          {sources[0].vehicleNumber || sources[0].driverName || 'Office'}
+                          {sources[0].repName || sources[0].vehicleNumber || sources[0].driverName || 'Office'}
                         </span>
                       </div>
                     ) : (
@@ -3716,7 +3717,7 @@ export const RepBilling: React.FC<RepBillingProps> = ({
                       >
                         {sources.map(so => (
                           <option key={so.orderId} value={so.orderId}>
-                            #{so.paperBillNumber || so.orderNumber} • {so.vehicleNumber || 'Office'} • {new Date(so.createdAt).toLocaleDateString()} ({formatMoney(so.unitPrice)})
+                            #{so.paperBillNumber || so.orderNumber} • {so.repName || so.vehicleNumber || 'Office'} • {new Date(so.createdAt).toLocaleDateString()} ({formatMoney(so.unitPrice)})
                           </option>
                         ))}
                       </select>
@@ -4985,6 +4986,7 @@ export const RepBilling: React.FC<RepBillingProps> = ({
         lorryId={selectedLorryId || user?.lorryId || ''}
         lorry={selectedLorry}
         routeId={activeRouteId || undefined}
+        repId={user?.id}
         onReturnRecorded={handleDirectReturnRecorded}
       />
 

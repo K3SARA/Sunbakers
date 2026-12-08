@@ -49,6 +49,7 @@ interface RepDirectReturnModalProps {
   lorryId: string;
   lorry?: Lorry | null;
   routeId?: string;
+  repId?: string;
   onReturnRecorded: (order: Order, creditAmount: number, customerId: string) => void;
 }
 
@@ -69,6 +70,7 @@ export const RepDirectReturnModal: React.FC<RepDirectReturnModalProps> = ({
   lorryId,
   lorry,
   routeId,
+  repId,
   onReturnRecorded
 }) => {
   const { formatMoney } = useCurrency();
@@ -270,7 +272,7 @@ export const RepDirectReturnModal: React.FC<RepDirectReturnModalProps> = ({
       total: qty * parsedPrice,
       sourceOrderId: sourceOrd?.orderId,
       sourceOrderLabel: sourceOrd
-        ? `${sourceOrd.paperBillNumber || sourceOrd.orderNumber}${sourceOrd.vehicleNumber ? ` • ${sourceOrd.vehicleNumber}` : ''}`
+        ? `${sourceOrd.paperBillNumber || sourceOrd.orderNumber}${(sourceOrd.repName || sourceOrd.vehicleNumber) ? ` • ${sourceOrd.repName || sourceOrd.vehicleNumber}` : ''}`
         : undefined
     };
 
@@ -324,6 +326,7 @@ export const RepDirectReturnModal: React.FC<RepDirectReturnModalProps> = ({
         items: [], // Direct return collection has 0 sales items
         returnItems: returnItemsPayload,
         routeId: routeId || undefined,
+        repId: repId || undefined,
         paymentMethod: 'CREDIT' as const,
         cashReceived: 0,
         notes: notes.trim()
@@ -576,7 +579,7 @@ export const RepDirectReturnModal: React.FC<RepDirectReturnModalProps> = ({
                         #{selectedProduct.sourceOrders[0].paperBillNumber || selectedProduct.sourceOrders[0].orderNumber}
                       </span>
                       <span className="text-[11px] font-semibold text-amber-700 bg-amber-50 px-2 py-0.5 rounded-md border border-amber-200/70">
-                        {selectedProduct.sourceOrders[0].vehicleNumber || selectedProduct.sourceOrders[0].driverName || 'Office'}
+                        {selectedProduct.sourceOrders[0].repName || selectedProduct.sourceOrders[0].vehicleNumber || selectedProduct.sourceOrders[0].driverName || 'Office'}
                       </span>
                     </div>
                   ) : (
@@ -591,7 +594,7 @@ export const RepDirectReturnModal: React.FC<RepDirectReturnModalProps> = ({
                     >
                       {selectedProduct.sourceOrders.map(so => (
                         <option key={so.orderId} value={so.orderId}>
-                          #{so.paperBillNumber || so.orderNumber} • {so.vehicleNumber || 'Office'} • {new Date(so.createdAt).toLocaleDateString()} ({formatMoney(so.unitPrice)})
+                          #{so.paperBillNumber || so.orderNumber} • {so.repName || so.vehicleNumber || 'Office'} • {new Date(so.createdAt).toLocaleDateString()} ({formatMoney(so.unitPrice)})
                         </option>
                       ))}
                     </select>

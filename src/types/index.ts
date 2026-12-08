@@ -133,6 +133,8 @@ export interface BilledProductSourceOrder {
   lorryId?: string | null;
   vehicleNumber?: string | null;
   driverName?: string | null;
+  repId?: string | null;
+  repName?: string | null;
   unitPrice: number;
   quantity: number;
   createdAt: string;

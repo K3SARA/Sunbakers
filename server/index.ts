@@ -451,6 +451,16 @@ app.delete('/api/users/:id', async (req: Request, res: Response) => {
 });
 
 // Live Target & Achieved Progress for Mobile Sales Rep
+// Rep attribution: a bill belongs to the rep who made it, and a return reduces the
+// rep who made the original bill. Records saved before reps were stored on bills
+// fall back to the rep's assigned lorry.
+const orderBelongsToRep = (o: any, rep: { id: string; lorryId?: string | null }) =>
+  o.repId ? o.repId === rep.id : (!!rep.lorryId && o.lorryId === rep.lorryId);
+const returnBelongsToRep = (ret: any, rep: { id: string; lorryId?: string | null }) =>
+  ret.attributedRepId
+    ? ret.attributedRepId === rep.id
+    : (!!rep.lorryId && (ret.attributedLorryId || ret.order?.lorryId) === rep.lorryId);
+
 app.get('/api/reps/my-targets', async (req: Request, res: Response) => {
   try {
     const { userId, lorryId } = req.query;
@@ -494,10 +504,19 @@ app.get('/api/reps/my-targets', async (req: Request, res: Response) => {
       createdAt: { gte: startOfMonth }
     };
 
-    if (effectiveLorryId) {
-      orderWhereToday.lorryId = effectiveLorryId;
-      orderWhereMonth.lorryId = effectiveLorryId;
-    }
+    // Bills made by this rep (older bills without a rep fall back to the rep's lorry)
+    const scopedRepId: string | null = targetUser?.role === 'REP' ? targetUser.id : null;
+    const lorryReturnScope: any[] = effectiveLorryId
+      ? [{ attributedLorryId: effectiveLorryId }, { attributedLorryId: null, order: { lorryId: effectiveLorryId } }]
+      : [];
+    const repOrderScope: any = scopedRepId
+      ? { OR: [{ repId: scopedRepId }, ...(effectiveLorryId ? [{ repId: null, lorryId: effectiveLorryId }] : [])] }
+      : (effectiveLorryId ? { lorryId: effectiveLorryId } : {});
+    const repReturnScope: any = scopedRepId
+      ? { OR: [{ attributedRepId: scopedRepId }, ...lorryReturnScope.map(s => ({ attributedRepId: null, ...s }))] }
+      : (lorryReturnScope.length ? { OR: lorryReturnScope } : {});
+    Object.assign(orderWhereToday, repOrderScope);
+    Object.assign(orderWhereMonth, repOrderScope);
 
     const [todayOrders, monthOrders, todayReturns, monthReturns] = await Promise.all([
       prisma.order.findMany({
@@ -512,14 +531,7 @@ app.get('/api/reps/my-targets', async (req: Request, res: Response) => {
         where: {
           createdAt: { gte: startOfDay },
           order: { status: { not: 'CANCELLED' } },
-          ...(effectiveLorryId
-            ? {
-                OR: [
-                  { attributedLorryId: effectiveLorryId },
-                  { attributedLorryId: null, order: { lorryId: effectiveLorryId } }
-                ]
-              }
-            : {})
+          ...repReturnScope
         },
         select: { total: true }
       }),
@@ -527,14 +539,7 @@ app.get('/api/reps/my-targets', async (req: Request, res: Response) => {
         where: {
           createdAt: { gte: startOfMonth },
           order: { status: { not: 'CANCELLED' } },
-          ...(effectiveLorryId
-            ? {
-                OR: [
-                  { attributedLorryId: effectiveLorryId },
-                  { attributedLorryId: null, order: { lorryId: effectiveLorryId } }
-                ]
-              }
-            : {})
+          ...repReturnScope
         },
         select: { total: true }
       })
@@ -2939,6 +2944,7 @@ app.post('/api/lorries/:id/bills', async (req: Request, res: Response) => {
   const { id: lorryId } = req.params;
   const {
     routeId: requestedRouteId, // Route the rep selected on the mobile app (optional)
+    repId: requestedRepId, // Logged-in rep (User) making the bill (optional)
     orderNumber: clientOrderNumber,
     paperBillNumber,
     customerId,
@@ -3006,6 +3012,17 @@ app.post('/api/lorries/:id/bills', async (req: Request, res: Response) => {
       if (typeof requestedRouteId === 'string' && requestedRouteId.trim()) {
         const selectedRoute = await tx.route.findUnique({ where: { id: requestedRouteId.trim() } });
         if (selectedRoute) billRouteId = selectedRoute.id;
+      }
+
+      // Rep making this bill: the logged-in rep, else the single rep assigned to this lorry
+      let billRepId: string | null = null;
+      if (typeof requestedRepId === 'string' && requestedRepId.trim()) {
+        const repUser = await tx.user.findUnique({ where: { id: requestedRepId.trim() }, select: { id: true } });
+        if (repUser) billRepId = repUser.id;
+      }
+      if (!billRepId) {
+        const assignedReps = await tx.user.findMany({ where: { lorryId, role: 'REP' }, select: { id: true }, take: 2 });
+        if (assignedReps.length === 1) billRepId = assignedReps[0].id;
       }
 
       // Find current active loading sheet for this lorry
@@ -3117,6 +3134,7 @@ app.post('/api/lorries/:id/bills', async (req: Request, res: Response) => {
           // return value is attributed to the original billed rep.
           let sourceOrderId: string | null = null;
           let attributedLorryId: string | null = null;
+          let attributedRepId: string | null = null;
 
           if (ret.sourceOrderId && typeof ret.sourceOrderId === 'string') {
             const explicitSource = await tx.order.findFirst({
@@ -3125,11 +3143,12 @@ app.post('/api/lorries/:id/bills', async (req: Request, res: Response) => {
                 customerId: customer.id,
                 status: { not: 'CANCELLED' }
               },
-              select: { id: true, lorryId: true }
+              select: { id: true, lorryId: true, repId: true }
             });
             if (explicitSource) {
               sourceOrderId = explicitSource.id;
               attributedLorryId = explicitSource.lorryId || null;
+              attributedRepId = explicitSource.repId || null;
             }
           }
 
@@ -3143,15 +3162,18 @@ app.post('/api/lorries/:id/bills', async (req: Request, res: Response) => {
                 }
               },
               include: {
-                order: { select: { id: true, lorryId: true } }
+                order: { select: { id: true, lorryId: true, repId: true } }
               },
               orderBy: { order: { createdAt: 'desc' } }
             });
             if (latestPurchase) {
               sourceOrderId = latestPurchase.orderId;
               attributedLorryId = latestPurchase.order.lorryId || null;
+              attributedRepId = latestPurchase.order.repId || null;
             } else {
+              // No earlier bill in the system (e.g. older paper bill): the collecting rep
               attributedLorryId = lorryId || null;
+              attributedRepId = billRepId;
             }
           }
 
@@ -3170,6 +3192,7 @@ app.post('/api/lorries/:id/bills', async (req: Request, res: Response) => {
             returnType,
             sourceOrderId,
             attributedLorryId,
+            attributedRepId,
             reason: ret.reason?.trim() || (returnType === 'DAMAGE' ? 'Market return / Damaged / Expired' : 'Good condition return')
           });
 
@@ -3254,6 +3277,7 @@ app.post('/api/lorries/:id/bills', async (req: Request, res: Response) => {
           paperBillNumber: paperBillNumber?.trim() || null,
           customerId,
           lorryId,
+          repId: billRepId,
           routeId: billRouteId || lorry.routeId || customer.routeId || null,
           status: 'DELIVERED',
           paymentStatus,
@@ -3826,10 +3850,18 @@ app.get('/api/customers/:id/billed-products', async (req: Request, res: Response
       orderBy: { order: { createdAt: 'desc' } }
     });
 
+    const repIds = Array.from(new Set(orderItems.map(i => i.order.repId).filter((x): x is string => !!x)));
+    const repNames = new Map(
+      (repIds.length ? await prisma.user.findMany({ where: { id: { in: repIds } }, select: { id: true, fullName: true } }) : [])
+        .map(u => [u.id, u.fullName])
+    );
+
     const productMap = new Map<string, any>();
     for (const item of orderItems) {
       if (!item.product) continue;
       const sourceEntry = {
+        repId: item.order.repId || null,
+        repName: (item.order.repId && repNames.get(item.order.repId)) || null,
         orderId: item.orderId,
         orderNumber: item.order.orderNumber,
         paperBillNumber: item.order.paperBillNumber,
@@ -4737,6 +4769,7 @@ app.post('/api/orders', async (req: Request, res: Response) => {
           // return value is attributed to the original billed rep.
           let sourceOrderId: string | null = null;
           let attributedLorryId: string | null = null;
+          let attributedRepId: string | null = null;
 
           if (ret.sourceOrderId && typeof ret.sourceOrderId === 'string') {
             const explicitSource = await tx.order.findFirst({
@@ -4745,11 +4778,12 @@ app.post('/api/orders', async (req: Request, res: Response) => {
                 customerId: customer.id,
                 status: { not: 'CANCELLED' }
               },
-              select: { id: true, lorryId: true }
+              select: { id: true, lorryId: true, repId: true }
             });
             if (explicitSource) {
               sourceOrderId = explicitSource.id;
               attributedLorryId = explicitSource.lorryId || null;
+              attributedRepId = explicitSource.repId || null;
             }
           }
 
@@ -4763,13 +4797,14 @@ app.post('/api/orders', async (req: Request, res: Response) => {
                 }
               },
               include: {
-                order: { select: { id: true, lorryId: true } }
+                order: { select: { id: true, lorryId: true, repId: true } }
               },
               orderBy: { order: { createdAt: 'desc' } }
             });
             if (latestPurchase) {
               sourceOrderId = latestPurchase.orderId;
               attributedLorryId = latestPurchase.order.lorryId || null;
+              attributedRepId = latestPurchase.order.repId || null;
             } else {
               attributedLorryId = req.body.lorryId || null;
             }
@@ -4790,6 +4825,7 @@ app.post('/api/orders', async (req: Request, res: Response) => {
             returnType,
             sourceOrderId,
             attributedLorryId,
+            attributedRepId,
             reason: ret.reason?.trim() || (returnType === 'DAMAGE' ? 'Market return / Damaged / Expired' : 'Good condition return')
           });
 
@@ -5251,6 +5287,7 @@ app.get('/api/reports/dashboard-stats', async (req: Request, res: Response) => {
         select: {
           id: true,
           lorryId: true,
+          repId: true,
           subtotal: true,
           discountAmount: true,
           netTotal: true
@@ -5264,6 +5301,7 @@ app.get('/api/reports/dashboard-stats', async (req: Request, res: Response) => {
         select: {
           total: true,
           attributedLorryId: true,
+          attributedRepId: true,
           order: { select: { lorryId: true } }
         }
       }),
@@ -5275,17 +5313,18 @@ app.get('/api/reports/dashboard-stats', async (req: Request, res: Response) => {
         select: {
           total: true,
           attributedLorryId: true,
+          attributedRepId: true,
           order: { select: { lorryId: true } }
         }
       })
     ]);
 
     const repLiveStatus = (reps as any[]).map((r: any) => {
-      const repOrdersToday = validOrders.filter((o: any) => o.lorryId === r.lorryId);
+      const repOrdersToday = validOrders.filter((o: any) => orderBelongsToRep(o, r));
       const repPaymentsToday = (customerPaymentsPeriod || []).filter((p: any) => p.lorryId === r.lorryId);
       const grossTodaySales = repOrdersToday.reduce((acc: number, o: any) => acc + Math.max(0, (o.subtotal || 0) - (o.discountAmount || 0)), 0);
       const todayReturnsDeducted = (periodReturns as any[])
-        .filter((ret: any) => (ret.attributedLorryId || ret.order?.lorryId) === r.lorryId)
+        .filter((ret: any) => returnBelongsToRep(ret, r))
         .reduce((acc: number, ret: any) => acc + (ret.total || 0), 0);
       const todaySales = Math.max(0, grossTodaySales - todayReturnsDeducted);
       const orderCash = repOrdersToday.reduce((acc: number, o: any) => acc + Math.min(o.netTotal, o.cashReceived || 0), 0);
@@ -5301,10 +5340,10 @@ app.get('/api/reports/dashboard-stats', async (req: Request, res: Response) => {
       }, 0);
       const todayBillsCount = repOrdersToday.length;
 
-      const repMtdOrders = (mtdOrders as any[]).filter((o: any) => o.lorryId === r.lorryId);
+      const repMtdOrders = (mtdOrders as any[]).filter((o: any) => orderBelongsToRep(o, r));
       const grossMtdSales = repMtdOrders.reduce((acc: number, o: any) => acc + Math.max(0, (o.subtotal || 0) - (o.discountAmount || 0)), 0);
       const mtdReturnsDeducted = (mtdReturns as any[])
-        .filter((ret: any) => (ret.attributedLorryId || ret.order?.lorryId) === r.lorryId)
+        .filter((ret: any) => returnBelongsToRep(ret, r))
         .reduce((acc: number, ret: any) => acc + (ret.total || 0), 0);
       const monthToDateSales = Math.max(0, grossMtdSales - mtdReturnsDeducted);
 
@@ -5705,6 +5744,7 @@ app.get('/api/reports/rep-performance', async (req: Request, res: Response) => {
         select: {
           id: true,
           lorryId: true,
+          repId: true,
           subtotal: true,
           discountAmount: true,
           netTotal: true
@@ -5730,6 +5770,7 @@ app.get('/api/reports/rep-performance', async (req: Request, res: Response) => {
         select: {
           total: true,
           attributedLorryId: true,
+          attributedRepId: true,
           order: { select: { lorryId: true } }
         }
       }),
@@ -5741,6 +5782,7 @@ app.get('/api/reports/rep-performance', async (req: Request, res: Response) => {
         select: {
           total: true,
           attributedLorryId: true,
+          attributedRepId: true,
           order: { select: { lorryId: true } }
         }
       })
@@ -5748,10 +5790,10 @@ app.get('/api/reports/rep-performance', async (req: Request, res: Response) => {
 
     // Build Rep Summaries
     const repSummaries = reps.map(r => {
-      const repOrders = ordersInPeriod.filter(o => o.lorryId === r.lorryId);
+      const repOrders = ordersInPeriod.filter(o => orderBelongsToRep(o, r));
       const periodGrossSales = repOrders.reduce((sum, o) => sum + Math.max(0, (o.subtotal || 0) - (o.discountAmount || 0)), 0);
       const periodReturnsDeducted = periodReturns
-        .filter((ret: any) => (ret.attributedLorryId || ret.order?.lorryId) === r.lorryId)
+        .filter((ret: any) => returnBelongsToRep(ret, r))
         .reduce((sum: number, ret: any) => sum + (ret.total || 0), 0);
       const periodSales = Math.max(0, periodGrossSales - periodReturnsDeducted);
       const periodCash = repOrders.reduce((sum, o) => sum + Math.min(o.netTotal || 0, o.cashReceived || 0), 0);
@@ -5765,10 +5807,10 @@ app.get('/api/reports/rep-performance', async (req: Request, res: Response) => {
 
       const dailyAchievementPercentage = dailyTarget > 0 ? Math.round((periodSales / dailyTarget) * 100) : 0;
 
-      const repMtdOrders = mtdOrders.filter(o => o.lorryId === r.lorryId);
+      const repMtdOrders = mtdOrders.filter(o => orderBelongsToRep(o, r));
       const grossMtdSales = repMtdOrders.reduce((sum, o) => sum + Math.max(0, (o.subtotal || 0) - (o.discountAmount || 0)), 0);
       const mtdReturnsDeducted = mtdReturns
-        .filter((ret: any) => (ret.attributedLorryId || ret.order?.lorryId) === r.lorryId)
+        .filter((ret: any) => returnBelongsToRep(ret, r))
         .reduce((sum: number, ret: any) => sum + (ret.total || 0), 0);
       const monthToDateSales = Math.max(0, grossMtdSales - mtdReturnsDeducted);
       const monthlyAchievementPercentage = monthlyTarget > 0 ? Math.round((monthToDateSales / monthlyTarget) * 100) : 0;
@@ -5813,7 +5855,7 @@ app.get('/api/reports/rep-performance', async (req: Request, res: Response) => {
 
     // Build Rep Orders Detailed Log
     const repOrders = ordersInPeriod.map(o => {
-      const rep = reps.find(r => r.lorryId === o.lorryId);
+      const rep = reps.find(r => orderBelongsToRep(o, r));
       return {
         orderId: o.id,
         orderNumber: o.orderNumber,
@@ -8520,8 +8562,30 @@ async function seedIfEmpty() {
   }
 }
 
+// One-time fill for bills and returns saved before reps were stored on them:
+// assign them to the rep currently assigned to that lorry (only when exactly one rep has it).
+async function backfillBillReps() {
+  try {
+    const reps = await prisma.user.findMany({ where: { role: 'REP', lorryId: { not: null } }, select: { id: true, lorryId: true } });
+    const repsPerLorry = new Map<string, string[]>();
+    reps.forEach(r => repsPerLorry.set(r.lorryId!, [...(repsPerLorry.get(r.lorryId!) || []), r.id]));
+    let orders = 0;
+    let returns = 0;
+    for (const [lorryId, ids] of repsPerLorry) {
+      if (ids.length !== 1) continue;
+      orders += (await prisma.order.updateMany({ where: { repId: null, lorryId }, data: { repId: ids[0] } })).count;
+      returns += (await prisma.orderReturn.updateMany({ where: { attributedRepId: null, attributedLorryId: lorryId }, data: { attributedRepId: ids[0] } })).count;
+      returns += (await prisma.orderReturn.updateMany({ where: { attributedRepId: null, attributedLorryId: null, order: { lorryId } }, data: { attributedRepId: ids[0] } })).count;
+    }
+    if (orders || returns) console.log(`[System Init] Linked ${orders} bills and ${returns} returns to reps`);
+  } catch (err) {
+    console.error('[System Init] Rep backfill skipped:', err);
+  }
+}
+
 app.listen(Number(PORT), HOST, async () => {
   console.log(`[Express Backend] Distributor Server active on http://${HOST}:${PORT}`);
   await seedIfEmpty();
   await syncFleetAndRepsToEmployees();
+  await backfillBillReps();
 });
