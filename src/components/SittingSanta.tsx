@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 
 /**
  * A small animated Santa that sits on the top edge of a container.
@@ -24,16 +24,26 @@ interface SittingSantaProps {
 }
 
 export const SittingSanta: React.FC<SittingSantaProps> = ({ width = 88, className = '', style }) => {
+  const [greeting, setGreeting] = useState(0); // bumps on each click to replay the animation
+  const hideTimer = useRef<number | undefined>(undefined);
+
+  useEffect(() => () => window.clearTimeout(hideTimer.current), []);
+
   if (!isChristmasSeason()) return null;
+
+  const sayHello = () => {
+    setGreeting(g => g + 1);
+    window.clearTimeout(hideTimer.current);
+    hideTimer.current = window.setTimeout(() => setGreeting(0), 2600);
+  };
 
   const height = (width * VIEW_H) / VIEW_W;
   const seatOffset = (height * SEAT_Y) / VIEW_H;
 
   return (
     <div
-      className={`santa-sitter absolute pointer-events-none z-20 ${className}`}
+      className={`santa-sitter absolute z-20 ${className}`}
       style={{ width, height, top: -seatOffset, ...style }}
-      aria-hidden="true"
     >
       <style>{`
         .santa-sitter svg { overflow: visible; filter: drop-shadow(0 3px 3px rgba(15, 23, 42, 0.18)); }
@@ -48,11 +58,41 @@ export const SittingSanta: React.FC<SittingSantaProps> = ({ width = 88, classNam
         @keyframes santa-breathe { 0%, 100% { transform: translateY(0) rotate(0deg); } 50% { transform: translateY(-1px) rotate(-1.5deg); } }
         @keyframes santa-pom { 0%, 100% { transform: rotate(0deg); } 50% { transform: rotate(9deg); } }
         @keyframes santa-blink { 0%, 92%, 100% { transform: scaleY(1); } 95% { transform: scaleY(0.1); } }
+        .santa-button { display: block; padding: 0; border: 0; background: none; cursor: pointer; -webkit-tap-highlight-color: transparent; }
+        .santa-button:focus-visible { outline: 2px solid #d62828; outline-offset: 4px; border-radius: 12px; }
+        .santa-hop { animation: santa-hop 0.5s ease-out; }
+        .santa-bubble {
+          position: absolute; right: 78%; top: -6px; white-space: nowrap;
+          background: #fff; color: #b91c1c; font-weight: 700; font-size: 13px;
+          padding: 7px 12px; border-radius: 14px; border: 2px solid #d62828;
+          box-shadow: 0 6px 16px rgba(15, 23, 42, 0.18);
+          transform-origin: 100% 100%; animation: santa-pop 2.6s ease-out forwards;
+          pointer-events: none;
+        }
+        .santa-bubble::after {
+          content: ""; position: absolute; right: -9px; bottom: 6px;
+          border: 8px solid transparent; border-left-color: #d62828; border-right: 0;
+        }
+        @keyframes santa-hop { 0%, 100% { transform: translateY(0); } 35% { transform: translateY(-10px); } 60% { transform: translateY(0); } 80% { transform: translateY(-3px); } }
+        @keyframes santa-pop {
+          0% { opacity: 0; transform: scale(0.4); }
+          12% { opacity: 1; transform: scale(1.08); }
+          20% { transform: scale(1); }
+          85% { opacity: 1; transform: scale(1); }
+          100% { opacity: 0; transform: scale(0.9); }
+        }
         @media (prefers-reduced-motion: reduce) {
-          .santa-leg-l, .santa-leg-r, .santa-wave, .santa-upper, .santa-pom, .santa-eyes { animation: none; }
+          .santa-leg-l, .santa-leg-r, .santa-wave, .santa-upper, .santa-pom, .santa-eyes, .santa-hop { animation: none; }
+          .santa-bubble { animation: none; }
         }
       `}</style>
-      <svg viewBox={`0 0 ${VIEW_W} ${VIEW_H}`} width={width} height={height}>
+      {greeting > 0 && (
+        <div key={greeting} className="santa-bubble" role="status">
+          Merry Christmas!
+        </div>
+      )}
+      <button type="button" className="santa-button" onClick={sayHello} aria-label="Santa">
+      <svg key={greeting} className={greeting > 0 ? 'santa-hop' : undefined} viewBox={`0 0 ${VIEW_W} ${VIEW_H}`} width={width} height={height}>
         {/* Legs dangling over the front of the container */}
         <g className="santa-leg-l">
           <rect x="37" y="84" width="10" height="24" rx="4" fill="#c81e1e" />
@@ -108,6 +148,7 @@ export const SittingSanta: React.FC<SittingSantaProps> = ({ width = 88, classNam
           </g>
         </g>
       </svg>
+      </button>
     </div>
   );
 };
