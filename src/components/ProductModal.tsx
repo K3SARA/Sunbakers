@@ -272,6 +272,8 @@ export const ProductModal: React.FC<ProductModalProps> = ({
                     <option value="Bag">Bag</option>
                     <option value="Pack">Pack</option>
                     <option value="Unit">Unit</option>
+                    <option value="Kg">Kg (Kilograms)</option>
+                    <option value="g">g (Grams)</option>
                   </>
                 )}
               </select>
