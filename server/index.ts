@@ -3112,9 +3112,9 @@ app.post('/api/lorries/:id/bills', async (req: Request, res: Response) => {
 
           const retProduct = await tx.product.findUniqueOrThrow({ where: { id: ret.productId } });
 
-          // Business Rule: Customer can only return products they were billed for,
-          // and return value reduces the original billed rep's sales value.
-          const isBilledInCurrentBill = orderItemsToCreate.some((item: any) => item.productId === retProduct.id);
+          // Any warehouse item can be returned (customers may return items from older
+          // paper bills issued before this system). When a matching bill exists, the
+          // return value is attributed to the original billed rep.
           let sourceOrderId: string | null = null;
           let attributedLorryId: string | null = null;
 
@@ -3147,9 +3147,6 @@ app.post('/api/lorries/:id/bills', async (req: Request, res: Response) => {
               },
               orderBy: { order: { createdAt: 'desc' } }
             });
-            if (!latestPurchase && !isBilledInCurrentBill) {
-              throw new Error(`Cannot collect return for "${retProduct.name}". This product has never been billed to customer ${customer.name}.`);
-            }
             if (latestPurchase) {
               sourceOrderId = latestPurchase.orderId;
               attributedLorryId = latestPurchase.order.lorryId || null;
@@ -4735,9 +4732,9 @@ app.post('/api/orders', async (req: Request, res: Response) => {
 
           const retProduct = await tx.product.findUniqueOrThrow({ where: { id: ret.productId } });
 
-          // Business Rule: Customer can only return products they were billed for,
-          // and return value reduces the original billed rep's sales value.
-          const isBilledInCurrentBill = orderItemsToCreate.some((item: any) => item.productId === retProduct.id);
+          // Any warehouse item can be returned (customers may return items from older
+          // paper bills issued before this system). When a matching bill exists, the
+          // return value is attributed to the original billed rep.
           let sourceOrderId: string | null = null;
           let attributedLorryId: string | null = null;
 
@@ -4770,9 +4767,6 @@ app.post('/api/orders', async (req: Request, res: Response) => {
               },
               orderBy: { order: { createdAt: 'desc' } }
             });
-            if (!latestPurchase && !isBilledInCurrentBill) {
-              throw new Error(`Cannot collect return for "${retProduct.name}". This product has never been billed to customer ${customer.name}.`);
-            }
             if (latestPurchase) {
               sourceOrderId = latestPurchase.orderId;
               attributedLorryId = latestPurchase.order.lorryId || null;

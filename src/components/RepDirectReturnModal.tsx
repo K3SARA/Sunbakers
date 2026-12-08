@@ -169,10 +169,30 @@ export const RepDirectReturnModal: React.FC<RepDirectReturnModalProps> = ({
     };
   }, [isOpen, activeCustomer?.id]);
 
+  // Returnable products: items billed to this customer first, then every other
+  // warehouse item (customers may return items from older paper bills).
+  const returnableProducts = useMemo(() => {
+    const billedIds = new Set(billedProducts.map(p => p.id));
+    const others = products
+      .filter(p => !p.isRawMaterial && !billedIds.has(p.id))
+      .sort((a, b) => a.name.localeCompare(b.name))
+      .map(p => ({ ...p, lastBilledPrice: p.unitPrice, sourceOrders: [] } as CustomerBilledProduct));
+    return [...billedProducts, ...others];
+  }, [billedProducts, products]);
+
+  // Default to the first returnable product once the list is ready
+  useEffect(() => {
+    if (!isOpen || !activeCustomer || loadingBilledProducts) return;
+    if (!selectedProductId && returnableProducts.length > 0) {
+      setSelectedProductId(returnableProducts[0].id);
+      setUnitPrice((returnableProducts[0].lastBilledPrice ?? returnableProducts[0].unitPrice).toString());
+    }
+  }, [isOpen, activeCustomer, loadingBilledProducts, selectedProductId, returnableProducts]);
+
   // Set default unit price & source bill when selected product changes
   useEffect(() => {
     if (selectedProductId) {
-      const p = billedProducts.find(prod => prod.id === selectedProductId);
+      const p = returnableProducts.find(prod => prod.id === selectedProductId);
       if (p) {
         const firstSource = p.sourceOrders?.[0];
         setSelectedSourceOrderId(firstSource?.orderId || '');
@@ -183,7 +203,7 @@ export const RepDirectReturnModal: React.FC<RepDirectReturnModalProps> = ({
     } else {
       setSelectedSourceOrderId('');
     }
-  }, [selectedProductId, billedProducts]);
+  }, [selectedProductId, returnableProducts]);
 
   // Filtered customers for selection
   const filteredCustomers = useMemo(() => {
@@ -197,20 +217,20 @@ export const RepDirectReturnModal: React.FC<RepDirectReturnModalProps> = ({
     );
   }, [availableCustomers, customerSearch]);
 
-  // Filtered products for dropdown (restricted to customer's billed products)
+  // Filtered products for dropdown
   const filteredProducts = useMemo(() => {
-    if (!productSearch.trim()) return billedProducts;
+    if (!productSearch.trim()) return returnableProducts;
     const q = productSearch.toLowerCase();
-    return billedProducts.filter(p =>
+    return returnableProducts.filter(p =>
       p.name.toLowerCase().includes(q) ||
       (p.sku && p.sku.toLowerCase().includes(q)) ||
       (p.category && p.category.toLowerCase().includes(q))
     );
-  }, [billedProducts, productSearch]);
+  }, [returnableProducts, productSearch]);
 
   const selectedProduct = useMemo(() => {
-    return billedProducts.find(p => p.id === selectedProductId) || null;
-  }, [billedProducts, selectedProductId]);
+    return returnableProducts.find(p => p.id === selectedProductId) || null;
+  }, [returnableProducts, selectedProductId]);
 
   // Summary calculations
   const totalReturnCredit = useMemo(() => {
@@ -229,12 +249,8 @@ export const RepDirectReturnModal: React.FC<RepDirectReturnModalProps> = ({
       setError('Please select a customer first.');
       return;
     }
-    if (billedProducts.length === 0) {
-      setError(`Cannot collect returns: ${activeCustomer.name} has no billed products on record.`);
-      return;
-    }
     if (!selectedProduct) {
-      setError('Please select an eligible billed product to return.');
+      setError('Please select a product to return.');
       return;
     }
     const qty = Math.max(1, parseInt(quantity.toString(), 10) || 1);
@@ -275,11 +291,6 @@ export const RepDirectReturnModal: React.FC<RepDirectReturnModalProps> = ({
 
     if (!activeCustomer) {
       setError('Please select a customer before recording return.');
-      return;
-    }
-
-    if (billedProducts.length === 0) {
-      setError(`Cannot collect returns: ${activeCustomer.name} has no billed products on record.`);
       return;
     }
 
@@ -497,14 +508,14 @@ export const RepDirectReturnModal: React.FC<RepDirectReturnModalProps> = ({
               <Loader2 className="w-4 h-4 animate-spin text-amber-600" />
               <span>Verifying customer purchase history & billed items...</span>
             </div>
-          ) : activeCustomer && billedProducts.length === 0 ? (
+          ) : activeCustomer && returnableProducts.length === 0 ? (
             <div className="bg-rose-50/90 border border-rose-200 rounded-2xl p-4 shadow-2xs space-y-2">
               <div className="flex items-center gap-2 text-rose-800 font-bold text-xs">
                 <AlertCircle className="w-4 h-4 text-rose-600 shrink-0" />
-                <span>Returns Restricted: Customer Has No Billed Products</span>
+                <span>No Products Available</span>
               </div>
               <p className="text-xs text-rose-700 leading-relaxed">
-                <strong>{activeCustomer.name}</strong> has never been billed for any products. Under distribution policy, reps cannot collect returns from customers who have no purchase history.
+                No warehouse products are loaded. Connect to the internet once to download the product list.
               </p>
             </div>
           ) : (
@@ -515,23 +526,36 @@ export const RepDirectReturnModal: React.FC<RepDirectReturnModalProps> = ({
                   Add Return / Stale Item
                 </span>
                 <span className="text-[11px] font-semibold text-emerald-700 bg-emerald-50 px-2 py-0.5 rounded-md border border-emerald-200">
-                  {billedProducts.length} Billed Items Eligible
+                  {billedProducts.length} Billed • {returnableProducts.length - billedProducts.length} Other
                 </span>
               </div>
 
               {/* Product Selector with inline search */}
               <div className="space-y-1.5">
-                <label className="text-[11px] font-bold text-slate-700">Select Billed Product</label>
+                <label className="text-[11px] font-bold text-slate-700">Select Product</label>
                 <select
                   value={selectedProductId}
                   onChange={e => setSelectedProductId(e.target.value)}
                   className="w-full bg-slate-50 border border-slate-200 rounded-xl px-3 py-2 text-xs font-semibold text-slate-800 focus:outline-none focus:ring-2 focus:ring-amber-500"
                 >
-                  {billedProducts.map(p => (
-                    <option key={p.id} value={p.id}>
-                      {p.name} {p.sku ? `(${p.sku})` : ''} — Last Billed: {formatMoney(p.lastBilledPrice ?? p.unitPrice)}
-                    </option>
-                  ))}
+                  {billedProducts.length > 0 && (
+                    <optgroup label="Billed to this customer">
+                      {billedProducts.map(p => (
+                        <option key={p.id} value={p.id}>
+                          {p.name} {p.sku ? `(${p.sku})` : ''} — Last Billed: {formatMoney(p.lastBilledPrice ?? p.unitPrice)}
+                        </option>
+                      ))}
+                    </optgroup>
+                  )}
+                  {returnableProducts.length > billedProducts.length && (
+                    <optgroup label="Other items (older bills)">
+                      {returnableProducts.slice(billedProducts.length).map(p => (
+                        <option key={p.id} value={p.id}>
+                          {p.name} {p.sku ? `(${p.sku})` : ''} — Rate: {formatMoney(p.unitPrice)}
+                        </option>
+                      ))}
+                    </optgroup>
+                  )}
                 </select>
               </div>
 
@@ -823,9 +847,9 @@ export const RepDirectReturnModal: React.FC<RepDirectReturnModalProps> = ({
           <button
             type="button"
             onClick={handleSubmitReturn}
-            disabled={loading || returnLines.length === 0 || !activeCustomer || billedProducts.length === 0}
+            disabled={loading || returnLines.length === 0 || !activeCustomer}
             className={`px-5 py-2.5 rounded-xl text-xs font-bold flex items-center gap-2 shadow-xs transition cursor-pointer ${
-              loading || returnLines.length === 0 || !activeCustomer || billedProducts.length === 0
+              loading || returnLines.length === 0 || !activeCustomer
                 ? 'bg-amber-300 text-white cursor-not-allowed'
                 : 'bg-amber-500 hover:bg-amber-600 active:scale-95 text-white'
             }`}

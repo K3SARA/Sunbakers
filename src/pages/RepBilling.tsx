@@ -785,11 +785,13 @@ export const RepBilling: React.FC<RepBillingProps> = ({
     }
   }, [selectedCustomerId]);
 
-  // Eligible products for returns: previously billed products + any items in current cart
+  // Eligible products for returns: previously billed products first, then items in the
+  // current cart, then every other warehouse item (returns from older paper bills).
   const eligibleReturnProducts = useMemo(() => {
-    const map = new Map<string, { id: string; name: string; sku?: string; unit: string; unitPrice: number; lastBilledPrice?: number; sourceOrders?: BilledProductSourceOrder[] }>();
+    const map = new Map<string, { id: string; name: string; sku?: string; unit: string; unitPrice: number; lastBilledPrice?: number; sourceOrders?: BilledProductSourceOrder[]; billed: boolean }>();
     customerBilledProducts.forEach(p => {
       map.set(p.id, {
+        billed: true,
         id: p.id,
         name: p.name,
         sku: p.sku,
@@ -807,12 +809,27 @@ export const RepBilling: React.FC<RepBillingProps> = ({
           sku: ci.sku,
           unit: ci.unit || 'pcs',
           unitPrice: ci.unitPrice,
-          lastBilledPrice: ci.unitPrice
+          lastBilledPrice: ci.unitPrice,
+          billed: true
         });
       }
     });
+    [...products]
+      .sort((a, b) => a.name.localeCompare(b.name))
+      .forEach(p => {
+        if (!map.has(p.id)) {
+          map.set(p.id, {
+            id: p.id,
+            name: p.name,
+            sku: p.sku,
+            unit: p.unit || 'pcs',
+            unitPrice: p.unitPrice,
+            billed: false
+          });
+        }
+      });
     return Array.from(map.values());
-  }, [customerBilledProducts, cart]);
+  }, [customerBilledProducts, cart, products]);
 
   // Active route: the rep's own choice if it still exists, otherwise the lorry's assigned route
   const activeRouteId = useMemo(() => {
@@ -1070,10 +1087,10 @@ export const RepBilling: React.FC<RepBillingProps> = ({
     setDiscountInputValue(item.discountPercent > 0 ? item.discountPercent.toString() : '');
   };
 
-  // Return Items Management (Enforcing returns only for billed products)
+  // Return Items Management (any warehouse item; billed items listed first)
   const handleOpenAddReturnModal = () => {
     if (eligibleReturnProducts.length === 0) {
-      alert(`⚠️ Returns Restricted:\nThis customer has no previously billed products on record (and no items in the active cart).\n\nUnder distribution policy, returns can only be collected for products previously billed to this customer.`);
+      alert('No products are available to return.');
       return;
     }
     const defaultProduct = eligibleReturnProducts[0];
@@ -1102,7 +1119,7 @@ export const RepBilling: React.FC<RepBillingProps> = ({
   const handleConfirmAddReturn = () => {
     const prod = eligibleReturnProducts.find(p => p.id === returnSelectedProductId);
     if (!prod) {
-      alert('Please select an eligible billed product to return.');
+      alert('Please select a product to return.');
       return;
     }
     const qty = parseInt(returnQty as any, 10) || 0;
@@ -3640,18 +3657,25 @@ export const RepBilling: React.FC<RepBillingProps> = ({
               {/* Product Selector restricted to customer's billed products */}
               <div>
                 <label className="text-[10px] font-bold text-slate-500 uppercase tracking-wider block mb-1">
-                  Select Billed Product <span className="text-red-500">*</span>
+                  Select Product <span className="text-red-500">*</span>
                 </label>
                 <select
                   value={returnSelectedProductId}
                   onChange={(e) => handleSelectReturnProduct(e.target.value)}
                   className="w-full bg-slate-50 border border-slate-200 rounded-xl px-3 py-2 text-xs font-semibold text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-500 cursor-pointer"
                 >
-                  <option value="" disabled>-- Select Billed Product --</option>
-                  {eligibleReturnProducts.map(p => (
-                    <option key={p.id} value={p.id}>
-                      {p.name} {p.sku ? `(${p.sku})` : ''} — Rate: {formatMoney(p.lastBilledPrice ?? p.unitPrice)} / {p.unit || 'pcs'}
-                    </option>
+                  <option value="" disabled>-- Select Product --</option>
+                  {[
+                    { label: 'Billed to this customer', items: eligibleReturnProducts.filter(p => p.billed) },
+                    { label: 'Other items (older bills)', items: eligibleReturnProducts.filter(p => !p.billed) }
+                  ].filter(g => g.items.length > 0).map(g => (
+                    <optgroup key={g.label} label={g.label}>
+                      {g.items.map(p => (
+                        <option key={p.id} value={p.id}>
+                          {p.name} {p.sku ? `(${p.sku})` : ''} — Rate: {formatMoney(p.lastBilledPrice ?? p.unitPrice)} / {p.unit || 'pcs'}
+                        </option>
+                      ))}
+                    </optgroup>
                   ))}
                 </select>
               </div>
