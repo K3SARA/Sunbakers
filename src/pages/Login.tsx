@@ -11,6 +11,7 @@ import { User } from '../types';
 import loginBg from '../assets/login-bg.jpg';
 import jcoLogo from '../assets/jco-logo.png';
 import sunbakersLogo from '../assets/sunbakers-logo.png';
+import { SittingSanta } from '../components/SittingSanta';
 
 interface LoginProps {
   onLoginSuccess: (user: User) => void;
@@ -75,6 +76,9 @@ export const Login: React.FC<LoginProps> = ({ onLoginSuccess }) => {
 
       {/* Hyper-Minimal White Container (Ref: White Box Login) */}
       <div className="w-full max-w-[390px] sm:max-w-[420px] bg-white rounded-md shadow-2xl p-7 sm:p-10 relative z-10">
+        {/* Seasonal: Santa sitting on the card edge */}
+        <SittingSanta width={96} style={{ right: 28 }} />
+
         {/* sunbakers Distributor Circular Emblem */}
         <div className="flex justify-center mb-3">
           <img
