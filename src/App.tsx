@@ -31,11 +31,18 @@ import { CurrencyProvider, useCurrency, CURRENCIES } from './context/CurrencyCon
 import { Order, User } from './types';
 import { stopRepBackgroundTracking } from './services/backgroundLocation';
 import sunbakersLogo from './assets/sunbakers-logo.png';
+import { useIdleLogout, isSessionExpired, markActivity, clearActivity } from './hooks/useIdleLogout';
 
 export const AppContent: React.FC = () => {
   const [currentUser, setCurrentUser] = useState<User | null>(() => {
     try {
       const saved = localStorage.getItem('distributor_auth_user');
+      if (saved && isSessionExpired()) {
+        // Idle for 30+ minutes since last use (app was closed or in the background)
+        localStorage.removeItem('distributor_auth_user');
+        clearActivity();
+        return null;
+      }
       return saved ? JSON.parse(saved) : null;
     } catch {
       return null;
@@ -50,17 +57,45 @@ export const AppContent: React.FC = () => {
   const handleLogout = () => {
     stopRepBackgroundTracking();
     localStorage.removeItem('distributor_auth_user');
+    clearActivity();
     setCurrentUser(null);
   };
 
+  const handleLoginSuccess = (user: User) => {
+    markActivity();
+    setCurrentUser(user);
+  };
+
+  // Auto log out after 30 minutes without any interaction
+  const { secondsLeft: idleSecondsLeft, stayActive } = useIdleLogout(!!currentUser, handleLogout);
+  const idleWarning = idleSecondsLeft !== null ? (
+    <div className="fixed inset-x-0 bottom-4 z-[9999] flex justify-center px-4 pointer-events-none">
+      <div role="alert" className="pointer-events-auto flex items-center gap-3 bg-slate-900 text-white text-xs sm:text-sm rounded-xl shadow-2xl px-4 py-3">
+        <span>No activity for a while. You will be logged out in <strong>{idleSecondsLeft}s</strong>.</span>
+        <button
+          type="button"
+          onClick={stayActive}
+          className="bg-white text-slate-900 font-semibold rounded-lg px-3 py-1.5 hover:bg-slate-100 cursor-pointer"
+        >
+          Stay logged in
+        </button>
+      </div>
+    </div>
+  ) : null;
+
   // 1. Unauthenticated: Render dedicated Login Page
   if (!currentUser) {
-    return <Login onLoginSuccess={setCurrentUser} />;
+    return <Login onLoginSuccess={handleLoginSuccess} />;
   }
 
   // 2. Route Sales Rep: Render dedicated Mobile Rep Portal (Separate from desktop)
   if (currentUser.role === 'REP') {
-    return <RepMobilePortal user={currentUser} onLogout={handleLogout} />;
+    return (
+      <>
+        <RepMobilePortal user={currentUser} onLogout={handleLogout} />
+        {idleWarning}
+      </>
+    );
   }
 
   const bottomNavItems = [
@@ -247,6 +282,7 @@ export const AppContent: React.FC = () => {
         order={activeInvoiceOrder}
         onClose={() => setActiveInvoiceOrder(null)}
       />
+      {idleWarning}
     </div>
   );
 };
