@@ -963,6 +963,8 @@ export const RepBilling: React.FC<RepBillingProps> = ({
         return prev.map(i => i.productId === product.id ? { ...i, quantity: nextQty, freeQuantity: calcFree(nextQty) } : i);
       }
       const initialQty = Math.max(1, qty);
+      // Apply the product's default discount (rep can still change it per bill)
+      const defaultPct = Math.min(100, Math.max(0, product.discountPercent || 0));
       return [
         ...prev,
         {
@@ -971,12 +973,12 @@ export const RepBilling: React.FC<RepBillingProps> = ({
           name: product.name,
           category: product.category,
           unit: product.unit,
-          unitPrice: product.unitPrice,
+          unitPrice: Math.max(0, product.unitPrice * (1 - defaultPct / 100)),
           originalUnitPrice: product.unitPrice,
           availableStock: lorryStock,
           quantity: initialQty,
           freeQuantity: calcFree(initialQty),
-          discountPercent: 0
+          discountPercent: parseFloat(defaultPct.toFixed(2))
         }
       ];
     });

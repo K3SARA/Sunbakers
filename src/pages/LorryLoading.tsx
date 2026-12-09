@@ -74,6 +74,17 @@ export const LorryLoading: React.FC<LorryLoadingProps> = ({ isActive = true }) =
   const [activeDropdownIndex, setActiveDropdownIndex] = useState<number | null>(null);
   const [rowSearchQueries, setRowSearchQueries] = useState<Record<number, string>>({});
   const [quickSearch, setQuickSearch] = useState<string>('');
+
+  // Floating info panels (Today's Active Loading / Floating Inventory Inside Lorry)
+  const [infoPanel, setInfoPanel] = useState<'loading' | 'inventory' | null>(null);
+  useEffect(() => {
+    if (!infoPanel) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setInfoPanel(null);
+    };
+    document.addEventListener('keydown', onKey);
+    return () => document.removeEventListener('keydown', onKey);
+  }, [infoPanel]);
   const dropdownContainerRef = useRef<HTMLDivElement | null>(null);
 
   // Close dropdown on click outside
@@ -507,10 +518,10 @@ export const LorryLoading: React.FC<LorryLoadingProps> = ({ isActive = true }) =
         })}
       </div>
 
-      {/* Main Form & Lorry Stock Status */}
-      <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
-        {/* Loading Sheet Entry Form (2 Cols) */}
-        <div className="lg:col-span-2 bg-white rounded-3xl border border-slate-200/80 shadow-2xs p-6 space-y-5">
+      {/* Main Form (full width — lorry status lives in the floating panels) */}
+      <div>
+        {/* Loading Sheet Entry Form */}
+        <div className="bg-white rounded-3xl border border-slate-200/80 shadow-2xs p-6 space-y-5">
           <div className="border-b border-slate-100 pb-4">
             <div>
               <h2 className="text-base font-bold text-slate-900">
@@ -880,10 +891,20 @@ export const LorryLoading: React.FC<LorryLoadingProps> = ({ isActive = true }) =
           </form>
         </div>
 
-        {/* Current Lorry Inventory & Active Loading Card (1 Col) */}
-        <div className="space-y-4">
+      </div>
+
+      {/* Floating Info Panels (opened from the round buttons at bottom-right) */}
+      {infoPanel && (
+        <>
+          <div
+            className="fixed inset-0 z-40 bg-slate-900/10"
+            onClick={() => setInfoPanel(null)}
+            aria-hidden="true"
+          />
+          <div className="fixed z-50 right-4 sm:right-6 bottom-[13rem] md:bottom-[8.5rem] w-[min(420px,calc(100vw-2rem))] max-h-[calc(100vh-12rem)] overflow-y-auto rounded-3xl shadow-2xl animate-fadeIn">
           {/* Active Gate Pass status */}
-          <div className="bg-white rounded-3xl border border-slate-200/80 shadow-2xs p-5 space-y-4">
+          {infoPanel === 'loading' && (
+          <div className="bg-white rounded-3xl border border-slate-200/80 p-5 space-y-4">
             <div className="flex items-center justify-between border-b border-slate-100 pb-3">
               <div className="flex items-center gap-2">
                 <FileSpreadsheet className="w-4 h-4 text-blue-600" />
@@ -1037,9 +1058,11 @@ export const LorryLoading: React.FC<LorryLoadingProps> = ({ isActive = true }) =
               </div>
             )}
           </div>
+          )}
 
           {/* Current Floating Inventory on Lorry */}
-          <div className="bg-white rounded-3xl border border-slate-200/80 shadow-2xs p-5 space-y-3">
+          {infoPanel === 'inventory' && (
+          <div className="bg-white rounded-3xl border border-slate-200/80 p-5 space-y-3">
             <h3 className="text-xs font-bold text-slate-900 uppercase tracking-wider flex items-center gap-2">
               <Truck className="w-4 h-4 text-emerald-600" />
               Floating Inventory Inside Lorry
@@ -1069,7 +1092,49 @@ export const LorryLoading: React.FC<LorryLoadingProps> = ({ isActive = true }) =
               )}
             </div>
           </div>
-        </div>
+          )}
+          </div>
+        </>
+      )}
+
+      {/* Floating round buttons (bottom-right) */}
+      <div className="fixed z-50 right-4 sm:right-6 bottom-20 md:bottom-6 flex flex-col items-center gap-3 print:hidden">
+        <button
+          type="button"
+          onClick={() => setInfoPanel(infoPanel === 'loading' ? null : 'loading')}
+          title="Today's Active Loading"
+          aria-label="Today's Active Loading"
+          aria-pressed={infoPanel === 'loading'}
+          className={`relative w-12 h-12 rounded-full flex items-center justify-center shadow-lg transition active:scale-95 cursor-pointer ${
+            infoPanel === 'loading'
+              ? 'bg-blue-700 text-white ring-4 ring-blue-200'
+              : 'bg-blue-600 hover:bg-blue-700 text-white'
+          }`}
+        >
+          {infoPanel === 'loading' ? <X className="w-5 h-5" /> : <FileSpreadsheet className="w-5 h-5" />}
+          {activeLoading && infoPanel !== 'loading' && (
+            <span className="absolute top-0.5 right-0.5 w-3 h-3 rounded-full bg-emerald-400 border-2 border-white" />
+          )}
+        </button>
+        <button
+          type="button"
+          onClick={() => setInfoPanel(infoPanel === 'inventory' ? null : 'inventory')}
+          title="Floating Inventory Inside Lorry"
+          aria-label="Floating Inventory Inside Lorry"
+          aria-pressed={infoPanel === 'inventory'}
+          className={`relative w-12 h-12 rounded-full flex items-center justify-center shadow-lg transition active:scale-95 cursor-pointer ${
+            infoPanel === 'inventory'
+              ? 'bg-emerald-700 text-white ring-4 ring-emerald-200'
+              : 'bg-emerald-600 hover:bg-emerald-700 text-white'
+          }`}
+        >
+          {infoPanel === 'inventory' ? <X className="w-5 h-5" /> : <Truck className="w-5 h-5" />}
+          {infoPanel !== 'inventory' && (selectedLorry?.lorryStocks?.filter(s => s.quantity > 0).length || 0) > 0 && (
+            <span className="absolute -top-1 -right-1 min-w-[20px] h-5 px-1 rounded-full bg-white text-emerald-700 text-[10px] font-bold font-mono flex items-center justify-center border border-emerald-200 shadow-sm">
+              {selectedLorry?.lorryStocks?.filter(s => s.quantity > 0).length}
+            </span>
+          )}
+        </button>
       </div>
 
       {/* DUPLICATE ITEM CONFIRMATION POPUP */}

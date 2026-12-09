@@ -5,6 +5,32 @@ import * as path from 'path';
 import * as fs from 'fs';
 import { prisma } from './prisma';
 
+// Clamp a product's default discount % into 0-100
+function clampDiscountPercent(value: unknown): number {
+  const n = parseFloat(String(value ?? 0));
+  if (!Number.isFinite(n)) return 0;
+  return Math.min(100, Math.max(0, n));
+}
+
+// Installed desktop copies keep an existing SQLite database that is never re-pushed,
+// so add columns introduced after release here before any request is served.
+async function ensureSchemaUpgrades() {
+  const isSqlite = (process.env.DATABASE_URL || '').startsWith('file:');
+  try {
+    if (isSqlite) {
+      const cols = await prisma.$queryRawUnsafe<Array<{ name: string }>>(`PRAGMA table_info("Product")`);
+      if (cols.length > 0 && !cols.some(c => c.name === 'discountPercent')) {
+        await prisma.$executeRawUnsafe(`ALTER TABLE "Product" ADD COLUMN "discountPercent" REAL NOT NULL DEFAULT 0`);
+        console.log('[Schema Upgrade] Added Product.discountPercent');
+      }
+    } else {
+      await prisma.$executeRawUnsafe(`ALTER TABLE "Product" ADD COLUMN IF NOT EXISTS "discountPercent" DOUBLE PRECISION NOT NULL DEFAULT 0`);
+    }
+  } catch (err) {
+    console.error('[Schema Upgrade] Product.discountPercent check failed:', err);
+  }
+}
+
 const app = express();
 const PORT = process.env.PORT || 4812;
 const HOST = process.env.HOST || '0.0.0.0';
@@ -913,6 +939,7 @@ app.post('/api/backup/import', async (req: Request, res: Response) => {
           minStockAlert: Number(p.minStockAlert) || 10,
           freeRatioBuy: Number(p.freeRatioBuy) || 0,
           freeRatioGet: Number(p.freeRatioGet) || 0,
+          discountPercent: Math.min(100, Math.max(0, Number(p.discountPercent) || 0)),
           isRawMaterial: Boolean(p.isRawMaterial),
           isFilling: Boolean(p.isFilling),
           supplierId
@@ -1565,7 +1592,7 @@ app.get('/api/products', async (req: Request, res: Response) => {
 // Create product
 app.post('/api/products', async (req: Request, res: Response) => {
   try {
-    const { sku, name, category, unit, unitPrice, costPrice, currentStock, freeStock, minStockAlert, freeRatioBuy, freeRatioGet, isRawMaterial, isFilling } = req.body;
+    const { sku, name, category, unit, unitPrice, costPrice, currentStock, freeStock, minStockAlert, freeRatioBuy, freeRatioGet, discountPercent, isRawMaterial, isFilling } = req.body;
 
     if (!sku || !name) {
       return res.status(400).json({ error: 'SKU and Name are required.' });
@@ -1595,6 +1622,7 @@ app.post('/api/products', async (req: Request, res: Response) => {
         minStockAlert: parseInt(minStockAlert || 10, 10),
         freeRatioBuy: isRaw ? 0 : (freeRatioBuy ? parseInt(freeRatioBuy, 10) : 0),
         freeRatioGet: isRaw ? 0 : (freeRatioGet ? parseInt(freeRatioGet, 10) : 0),
+        discountPercent: isRaw ? 0 : clampDiscountPercent(discountPercent),
         isRawMaterial: isRaw,
         isFilling: isFill
       }
@@ -1634,7 +1662,7 @@ app.post('/api/products', async (req: Request, res: Response) => {
 app.put('/api/products/:id', async (req: Request, res: Response) => {
   try {
     const { id } = req.params;
-    const { sku, name, category, unit, unitPrice, costPrice, freeStock, minStockAlert, freeRatioBuy, freeRatioGet, isRawMaterial, isFilling } = req.body;
+    const { sku, name, category, unit, unitPrice, costPrice, freeStock, minStockAlert, freeRatioBuy, freeRatioGet, discountPercent, isRawMaterial, isFilling } = req.body;
     const isFill = isFilling !== undefined ? Boolean(isFilling) : undefined;
     const isRaw = isFill ? true : (isRawMaterial !== undefined ? Boolean(isRawMaterial) : undefined);
 
@@ -1651,6 +1679,7 @@ app.put('/api/products/:id', async (req: Request, res: Response) => {
         minStockAlert: minStockAlert !== undefined ? parseInt(minStockAlert, 10) : undefined,
         freeRatioBuy: isRaw ? 0 : (freeRatioBuy !== undefined ? parseInt(freeRatioBuy, 10) : undefined),
         freeRatioGet: isRaw ? 0 : (freeRatioGet !== undefined ? parseInt(freeRatioGet, 10) : undefined),
+        discountPercent: isRaw ? 0 : (discountPercent !== undefined ? clampDiscountPercent(discountPercent) : undefined),
         isRawMaterial: isRaw,
         isFilling: isFill
       }
@@ -5916,6 +5945,157 @@ app.get('/api/reports/rep-performance', async (req: Request, res: Response) => {
 });
 
 // Sales summary by route with date filtering
+// One rep's credit bills (item by item) and the return items deducted from that rep
+app.get('/api/reports/rep-detail', async (req: Request, res: Response) => {
+  try {
+    const { repId, from, to } = req.query;
+    if (!repId || typeof repId !== 'string') {
+      return res.status(400).json({ error: 'repId is required.' });
+    }
+    const rep = await prisma.user.findUnique({
+      where: { id: repId },
+      select: { id: true, fullName: true, lorryId: true }
+    });
+    if (!rep) return res.status(404).json({ error: 'Rep not found.' });
+
+    const createdAt = from || to
+      ? { gte: from ? new Date(from as string) : undefined, lte: to ? new Date(to as string) : undefined }
+      : undefined;
+
+    // Same attribution rules as the rep reports (older records fall back to the rep's lorry)
+    const repOrderScope: any = {
+      OR: [{ repId: rep.id }, ...(rep.lorryId ? [{ repId: null, lorryId: rep.lorryId }] : [])]
+    };
+    const repReturnScope: any = {
+      OR: [
+        { attributedRepId: rep.id },
+        ...(rep.lorryId
+          ? [
+              { attributedRepId: null, attributedLorryId: rep.lorryId },
+              { attributedRepId: null, attributedLorryId: null, order: { lorryId: rep.lorryId } }
+            ]
+          : [])
+      ]
+    };
+
+    const [creditOrders, returns] = await Promise.all([
+      prisma.order.findMany({
+        where: {
+          AND: [repOrderScope],
+          status: { not: 'CANCELLED' },
+          paymentStatus: { in: ['UNPAID', 'PARTIAL'] },
+          ...(createdAt ? { createdAt } : {})
+        },
+        include: {
+          customer: { select: { name: true, code: true, phone: true } },
+          items: { include: { product: { select: { name: true, sku: true, unit: true } } } }
+        },
+        orderBy: { createdAt: 'desc' }
+      }),
+      prisma.orderReturn.findMany({
+        where: {
+          AND: [repReturnScope, { order: { status: { not: 'CANCELLED' } } }],
+          ...(createdAt ? { createdAt } : {})
+        },
+        include: {
+          product: { select: { name: true, sku: true, unit: true } },
+          order: {
+            select: {
+              orderNumber: true,
+              paperBillNumber: true,
+              repId: true,
+              customer: { select: { name: true, code: true } }
+            }
+          }
+        },
+        orderBy: { createdAt: 'desc' }
+      })
+    ]);
+
+    const sourceIds = Array.from(new Set(returns.map(r => r.sourceOrderId).filter((x): x is string => !!x)));
+    const collectorIds = Array.from(new Set(returns.map(r => r.order.repId).filter((x): x is string => !!x)));
+    const [sourceOrders, collectors] = await Promise.all([
+      sourceIds.length
+        ? prisma.order.findMany({ where: { id: { in: sourceIds } }, select: { id: true, orderNumber: true, paperBillNumber: true, createdAt: true } })
+        : Promise.resolve([] as { id: string; orderNumber: string; paperBillNumber: string | null; createdAt: Date }[]),
+      collectorIds.length
+        ? prisma.user.findMany({ where: { id: { in: collectorIds } }, select: { id: true, fullName: true } })
+        : Promise.resolve([] as { id: string; fullName: string }[])
+    ]);
+    const sourceMap = new Map(sourceOrders.map(o => [o.id, o]));
+    const collectorMap = new Map(collectors.map(u => [u.id, u.fullName]));
+
+    const creditBills = creditOrders
+      .map(o => {
+        const balance = o.balanceAmount > 0 ? o.balanceAmount : Math.max(0, o.netTotal - (o.paidAmount || 0));
+        return {
+          orderId: o.id,
+          billNumber: o.paperBillNumber || o.orderNumber,
+          createdAt: o.createdAt,
+          customerName: o.customer?.name || 'Walk-in',
+          customerCode: o.customer?.code || '',
+          customerPhone: o.customer?.phone || '',
+          paymentStatus: o.paymentStatus,
+          netTotal: o.netTotal,
+          paidAmount: o.paidAmount || 0,
+          returnAmount: o.returnAmount || 0,
+          balance,
+          items: o.items.map(i => ({
+            productName: i.product?.name || 'Item',
+            sku: i.product?.sku || '',
+            unit: i.product?.unit || '',
+            quantity: i.quantity,
+            freeQuantity: i.freeQuantity || 0,
+            unitPrice: i.unitPrice,
+            lineTotal: i.lineTotal
+          }))
+        };
+      })
+      .filter(b => b.balance > 0.009);
+
+    const returnItems = returns.map(r => {
+      const src = r.sourceOrderId ? sourceMap.get(r.sourceOrderId) : undefined;
+      return {
+        id: r.id,
+        createdAt: r.createdAt,
+        customerName: r.order.customer?.name || 'Walk-in',
+        customerCode: r.order.customer?.code || '',
+        productName: r.product?.name || 'Item',
+        sku: r.product?.sku || '',
+        unit: r.product?.unit || '',
+        quantity: r.quantity,
+        unitPrice: r.unitPrice,
+        total: r.total,
+        returnType: r.returnType,
+        reason: r.reason || '',
+        collectedBillNumber: r.order.paperBillNumber || r.order.orderNumber,
+        collectedByName: (r.order.repId && collectorMap.get(r.order.repId)) || null,
+        sourceBillNumber: src ? (src.paperBillNumber || src.orderNumber) : null,
+        sourceBillDate: src?.createdAt || null
+      };
+    });
+
+    res.json({
+      rep: { id: rep.id, fullName: rep.fullName },
+      creditBills,
+      creditTotals: {
+        bills: creditBills.length,
+        billed: creditBills.reduce((a, b) => a + b.netTotal, 0),
+        paid: creditBills.reduce((a, b) => a + b.paidAmount, 0),
+        balance: creditBills.reduce((a, b) => a + b.balance, 0)
+      },
+      returnItems,
+      returnTotals: {
+        lines: returnItems.length,
+        quantity: returnItems.reduce((a, r) => a + r.quantity, 0),
+        value: returnItems.reduce((a, r) => a + r.total, 0)
+      }
+    });
+  } catch (error: any) {
+    res.status(500).json({ error: error.message });
+  }
+});
+
 app.get('/api/reports/route-sales', async (req: Request, res: Response) => {
   try {
     const { from, to } = req.query;
@@ -8583,9 +8763,11 @@ async function backfillBillReps() {
   }
 }
 
-app.listen(Number(PORT), HOST, async () => {
-  console.log(`[Express Backend] Distributor Server active on http://${HOST}:${PORT}`);
-  await seedIfEmpty();
-  await syncFleetAndRepsToEmployees();
-  await backfillBillReps();
+ensureSchemaUpgrades().finally(() => {
+  app.listen(Number(PORT), HOST, async () => {
+    console.log(`[Express Backend] Distributor Server active on http://${HOST}:${PORT}`);
+    await seedIfEmpty();
+    await syncFleetAndRepsToEmployees();
+    await backfillBillReps();
+  });
 });

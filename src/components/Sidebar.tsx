@@ -20,7 +20,9 @@ import {
   Gift,
   LogOut,
   X,
-  MapPin
+  MapPin,
+  PanelLeftClose,
+  PanelLeftOpen
 } from 'lucide-react';
 import { useCurrency, CURRENCIES, CurrencyCode } from '../context/CurrencyContext';
 import { User } from '../types';
@@ -33,6 +35,8 @@ interface SidebarProps {
   onClose?: () => void;
   currentUser?: User | null;
   onLogout?: () => void;
+  isDesktopHidden?: boolean;
+  onToggleDesktop?: () => void;
 }
 
 interface SidebarSection {
@@ -52,7 +56,9 @@ export const Sidebar: React.FC<SidebarProps> = ({
   isOpen = false,
   onClose,
   currentUser,
-  onLogout
+  onLogout,
+  isDesktopHidden = false,
+  onToggleDesktop
 }) => {
   const { currency, setCurrency } = useCurrency();
 
@@ -135,6 +141,19 @@ export const Sidebar: React.FC<SidebarProps> = ({
               </span>
             </div>
           </div>
+
+          {/* Hide sidebar (desktop) */}
+          {onToggleDesktop && (
+            <button
+              type="button"
+              onClick={onToggleDesktop}
+              className="hidden md:inline-flex p-2 text-slate-400 hover:text-slate-700 rounded-xl hover:bg-slate-100 transition-colors shrink-0 cursor-pointer"
+              title="Hide sidebar (Ctrl+B)"
+              aria-label="Hide sidebar"
+            >
+              <PanelLeftClose className="w-5 h-5" />
+            </button>
+          )}
 
           {/* Close button for mobile drawer */}
           {onClose && (
@@ -282,10 +301,30 @@ export const Sidebar: React.FC<SidebarProps> = ({
 
   return (
     <>
-      {/* Desktop Persistent Sidebar (md and up) - Increased width from w-64 (256px) to w-[295px] */}
-      <aside className="hidden md:flex w-[295px] bg-white border-r border-slate-200/80 flex-col h-screen shrink-0 shadow-2xs">
-        {sidebarContent}
+      {/* Desktop Sidebar (md and up) - slides fully away when hidden so content gets the whole width */}
+      <aside
+        className={`hidden md:flex h-screen shrink-0 overflow-hidden bg-white transition-[width] duration-200 ease-out ${
+          isDesktopHidden ? 'w-0 invisible' : 'w-[295px] border-r border-slate-200/80 shadow-2xs'
+        }`}
+        aria-hidden={isDesktopHidden}
+      >
+        <div className="w-[295px] h-full flex flex-col shrink-0">
+          {sidebarContent}
+        </div>
       </aside>
+
+      {/* Show-sidebar handle on the left edge (desktop, only while hidden) */}
+      {isDesktopHidden && onToggleDesktop && (
+        <button
+          type="button"
+          onClick={onToggleDesktop}
+          className="hidden md:flex fixed left-0 top-1/2 -translate-y-1/2 z-40 w-6 h-14 items-center justify-center bg-white hover:bg-blue-50 text-slate-500 hover:text-blue-600 border border-l-0 border-slate-200 rounded-r-xl shadow-md transition-colors cursor-pointer print:hidden"
+          title="Show sidebar (Ctrl+B)"
+          aria-label="Show sidebar"
+        >
+          <PanelLeftOpen className="w-4 h-4" />
+        </button>
+      )}
 
       {/* Mobile Drawer (under md) */}
       {isOpen && (

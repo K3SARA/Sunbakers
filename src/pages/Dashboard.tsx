@@ -104,7 +104,7 @@ export const Dashboard: React.FC<DashboardProps> = ({
   }
 
   return (
-    <div className="p-4 sm:p-6 lg:p-8 max-w-7xl mx-auto space-y-6 sm:space-y-7">
+    <div className="p-4 sm:p-6 lg:p-8 space-y-6 sm:space-y-7">
       {/* Header & Quick Workflow Actions */}
       <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 border-b border-slate-200/80 pb-5">
         <div>

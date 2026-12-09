@@ -22,6 +22,7 @@ import {
   ManufacturingSummary,
   LorryPerformanceReport,
   RepPerformanceReport,
+  RepDetailReport,
   User,
   RepTargetProgress,
   Employee,
@@ -315,6 +316,8 @@ export const ReportService = {
     api.get<LorryPerformanceReport>('/reports/lorry-performance', { params: { from, to } }).then(r => r.data),
   getRepPerformance: (from?: string, to?: string) =>
     api.get<RepPerformanceReport>('/reports/rep-performance', { params: { from, to } }).then(r => r.data),
+  getRepDetail: (repId: string, from?: string, to?: string) =>
+    api.get<RepDetailReport>('/reports/rep-detail', { params: { repId, from, to } }).then(r => r.data),
   getRouteSales: (from?: string, to?: string) =>
     api.get<any[]>('/reports/route-sales', { params: { from, to } }).then(r => r.data),
   getSalesSummary: (from?: string, to?: string, lorryId?: string, routeId?: string) =>

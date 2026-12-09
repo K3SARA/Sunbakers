@@ -24,6 +24,7 @@ model Product {
   minStockAlert Int      @default(10)
   freeRatioBuy  Int      @default(0) // Buy X (e.g. 10)
   freeRatioGet  Int      @default(0) // Get Y Free (e.g. 1)
+  discountPercent Float  @default(0) // Default line discount % auto-applied when billed
   isRawMaterial Boolean  @default(false) // Raw materials / packaging vs finished goods
   isFilling     Boolean  @default(false) // Bakery filling made from raw materials, used in BOM recipes
   createdAt     DateTime @default(now())

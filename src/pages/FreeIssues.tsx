@@ -369,7 +369,7 @@ export const FreeIssues: React.FC<FreeIssuesProps> = ({ embedded = false, isActi
   };
 
   return (
-    <div className={`space-y-6 ${embedded ? '' : 'p-4 sm:p-6 lg:p-8 max-w-7xl mx-auto'}`}>
+    <div className={`space-y-6 ${embedded ? '' : 'p-4 sm:p-6 lg:p-8'}`}>
       {/* Top Header (Standalone) */}
       {!embedded && (
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 border-b border-slate-200/80 pb-5">

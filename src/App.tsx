@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import {
   Menu,
   LayoutDashboard,
@@ -53,6 +53,28 @@ export const AppContent: React.FC = () => {
   const [currentTab, setCurrentTab] = useState<string>('dashboard');
   const [isMobileDrawerOpen, setIsMobileDrawerOpen] = useState<boolean>(false);
   const [activeInvoiceOrder, setActiveInvoiceOrder] = useState<Order | null>(null);
+
+  // Desktop sidebar show/hide (remembered between sessions; Ctrl+B toggles)
+  const [isSidebarHidden, setIsSidebarHidden] = useState<boolean>(
+    () => localStorage.getItem('distributor_sidebar_hidden') === '1'
+  );
+  const toggleSidebar = () => setIsSidebarHidden(h => !h);
+  useEffect(() => {
+    localStorage.setItem('distributor_sidebar_hidden', isSidebarHidden ? '1' : '0');
+    // Let width-sensitive views (maps, charts) re-measure after the slide animation
+    const t = window.setTimeout(() => window.dispatchEvent(new Event('resize')), 220);
+    return () => window.clearTimeout(t);
+  }, [isSidebarHidden]);
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === 'b') {
+        e.preventDefault();
+        setIsSidebarHidden(h => !h);
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, []);
   const { currency } = useCurrency();
 
   const handleLogout = () => {
@@ -121,6 +143,8 @@ export const AppContent: React.FC = () => {
         onClose={() => setIsMobileDrawerOpen(false)}
         currentUser={currentUser}
         onLogout={handleLogout}
+        isDesktopHidden={isSidebarHidden}
+        onToggleDesktop={toggleSidebar}
       />
 
       {/* Main Work Area */}

@@ -113,6 +113,7 @@ export interface Product {
   minStockAlert: number;
   freeRatioBuy?: number;
   freeRatioGet?: number;
+  discountPercent?: number; // Default line discount % auto-applied in billing
   isRawMaterial?: boolean;
   isFilling?: boolean;
   supplierId?: string | null;
@@ -850,6 +851,58 @@ export interface RepPerformanceReport {
   };
   repSummaries: RepWiseSummary[];
   repOrders: RepOrderLog[];
+}
+
+export interface RepCreditBillItem {
+  productName: string;
+  sku: string;
+  unit: string;
+  quantity: number;
+  freeQuantity: number;
+  unitPrice: number;
+  lineTotal: number;
+}
+
+export interface RepCreditBill {
+  orderId: string;
+  billNumber: string;
+  createdAt: string;
+  customerName: string;
+  customerCode: string;
+  customerPhone: string;
+  paymentStatus: string;
+  netTotal: number;
+  paidAmount: number;
+  returnAmount: number;
+  balance: number;
+  items: RepCreditBillItem[];
+}
+
+export interface RepCreditedReturn {
+  id: string;
+  createdAt: string;
+  customerName: string;
+  customerCode: string;
+  productName: string;
+  sku: string;
+  unit: string;
+  quantity: number;
+  unitPrice: number;
+  total: number;
+  returnType: string;
+  reason: string;
+  collectedBillNumber: string;
+  collectedByName: string | null;
+  sourceBillNumber: string | null;
+  sourceBillDate: string | null;
+}
+
+export interface RepDetailReport {
+  rep: { id: string; fullName: string };
+  creditBills: RepCreditBill[];
+  creditTotals: { bills: number; billed: number; paid: number; balance: number };
+  returnItems: RepCreditedReturn[];
+  returnTotals: { lines: number; quantity: number; value: number };
 }
 
 // --------------------------------------------------------

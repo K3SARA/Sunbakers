@@ -33,6 +33,7 @@ export const ProductModal: React.FC<ProductModalProps> = ({
     minStockAlert: '10',
     freeRatioBuy: '0',
     freeRatioGet: '0',
+    discountPercent: '0',
     isRawMaterial: false
   });
   const [error, setError] = useState<string | null>(null);
@@ -52,6 +53,7 @@ export const ProductModal: React.FC<ProductModalProps> = ({
         minStockAlert: product.minStockAlert.toString(),
         freeRatioBuy: (product.freeRatioBuy || 0).toString(),
         freeRatioGet: (product.freeRatioGet || 0).toString(),
+        discountPercent: (product.discountPercent || 0).toString(),
         isRawMaterial: Boolean(product.isRawMaterial)
       });
     } else {
@@ -67,6 +69,7 @@ export const ProductModal: React.FC<ProductModalProps> = ({
         minStockAlert: '10',
         freeRatioBuy: '0',
         freeRatioGet: '0',
+        discountPercent: '0',
         isRawMaterial: defaultIsRawMaterial
       });
     }
@@ -104,6 +107,7 @@ export const ProductModal: React.FC<ProductModalProps> = ({
         minStockAlert: parseInt(formData.minStockAlert || '10', 10),
         freeRatioBuy: formData.isRawMaterial ? 0 : (parseInt(formData.freeRatioBuy, 10) || 0),
         freeRatioGet: formData.isRawMaterial ? 0 : (parseInt(formData.freeRatioGet, 10) || 0),
+        discountPercent: formData.isRawMaterial ? 0 : Math.min(100, Math.max(0, parseFloat(formData.discountPercent) || 0)),
         isRawMaterial: formData.isRawMaterial
       };
 
@@ -500,6 +504,50 @@ export const ProductModal: React.FC<ProductModalProps> = ({
                 {parseInt(formData.freeRatioBuy, 10) > 0 && parseInt(formData.freeRatioGet, 10) > 0
                   ? `Active offer: Buy ${formData.freeRatioBuy} get ${formData.freeRatioGet} Free. Office Bill Entry will auto-suggest free units.`
                   : 'No default offer. Free issues can still be entered manually during bill entry.'}
+              </p>
+            </div>
+          )}
+
+          {/* Default Item Discount (Finished goods only) */}
+          {!formData.isRawMaterial && (
+            <div className="p-3.5 bg-emerald-50/60 rounded-2xl border border-emerald-100 space-y-2">
+              <div className="flex items-center justify-between">
+                <span className="text-[11px] font-bold uppercase tracking-wider text-emerald-700">
+                  Item Discount
+                </span>
+                <span className="text-[10px] text-emerald-700 font-semibold bg-emerald-100/70 px-2 py-0.5 rounded-full">
+                  Optional
+                </span>
+              </div>
+              <div className="flex items-center gap-3">
+                <div className="relative w-32">
+                  <input
+                    type="number"
+                    min="0"
+                    max="100"
+                    step="any"
+                    value={formData.discountPercent}
+                    onChange={e => setFormData({ ...formData, discountPercent: e.target.value })}
+                    placeholder="0"
+                    aria-label="Item discount percentage"
+                    className="w-full bg-white border border-emerald-200 rounded-xl pl-3 pr-7 py-1.5 text-sm font-semibold text-slate-900 focus:outline-none focus:ring-2 focus:ring-emerald-500 [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none"
+                  />
+                  <span className="absolute right-3 top-1/2 -translate-y-1/2 text-xs font-bold text-emerald-700">%</span>
+                </div>
+                {parseFloat(formData.discountPercent) > 0 && parseFloat(formData.unitPrice) > 0 && (
+                  <span className="text-xs text-slate-600">
+                    Sells at{' '}
+                    <span className="font-bold text-emerald-700">
+                      {(parseFloat(formData.unitPrice) * (1 - Math.min(100, parseFloat(formData.discountPercent)) / 100)).toFixed(2)}
+                    </span>
+                    {' '}instead of {parseFloat(formData.unitPrice).toFixed(2)}
+                  </span>
+                )}
+              </div>
+              <p className="text-[10px] text-slate-500">
+                {parseFloat(formData.discountPercent) > 0
+                  ? `${formData.discountPercent}% is applied automatically when this item is billed. It can still be changed on each bill.`
+                  : 'No default discount. A discount can still be entered on each bill.'}
               </p>
             </div>
           )}

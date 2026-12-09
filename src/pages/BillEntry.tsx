@@ -477,6 +477,7 @@ export const BillEntry: React.FC<BillEntryProps> = ({ onViewInvoice, isActive = 
     freeStock: number;
     freeRatioBuy?: number;
     freeRatioGet?: number;
+    discountPercent?: number;
     category?: string;
   }
 
@@ -491,6 +492,7 @@ export const BillEntry: React.FC<BillEntryProps> = ({ onViewInvoice, isActive = 
       freeStock: s.freeQuantity || 0,
       freeRatioBuy: s.product.freeRatioBuy,
       freeRatioGet: s.product.freeRatioGet,
+      discountPercent: s.product.discountPercent || 0,
       category: s.product.category
     }))
     : warehouseProducts
@@ -505,6 +507,7 @@ export const BillEntry: React.FC<BillEntryProps> = ({ onViewInvoice, isActive = 
         freeStock: p.freeStock || 0,
         freeRatioBuy: p.freeRatioBuy,
         freeRatioGet: p.freeRatioGet,
+        discountPercent: p.discountPercent || 0,
         category: p.category
       }));
 
@@ -538,8 +541,10 @@ export const BillEntry: React.FC<BillEntryProps> = ({ onViewInvoice, isActive = 
       }
 
       if (field === 'productId' && itemInfo) {
-        currentRow.unitPrice = itemInfo.unitPrice;
-        currentRow.discountPercent = 0;
+        // Apply the product's default discount (editable per bill)
+        const defaultPct = Math.min(100, Math.max(0, itemInfo.discountPercent || 0));
+        currentRow.discountPercent = defaultPct;
+        currentRow.unitPrice = Math.max(0, itemInfo.unitPrice * (1 - defaultPct / 100));
       }
     }
 

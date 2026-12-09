@@ -23,7 +23,8 @@ import { ReportService, CustomerService, SettingsService } from '../services/api
 import { printReceiptElement } from '../utils/printHelper';
 import { printReport, PrintReport, fmtDate, fmtPct } from '../utils/reportPrint';
 import { RouteRankingChart } from '../components/RouteRankingChart';
-import { StockMovement, Customer, LorryPerformanceReport, RepPerformanceReport, VehicleReturnsReport, SystemSettings } from '../types';
+import { RepCreditReturnsPanel } from '../components/RepCreditReturnsPanel';
+import { StockMovement, Customer, LorryPerformanceReport, RepPerformanceReport, RepDetailReport, VehicleReturnsReport, SystemSettings } from '../types';
 import { useCurrency } from '../context/CurrencyContext';
 import { DateRangeFilter, DatePreset } from '../components/DateRangeFilter';
 import { ProfitAndLoss } from './ProfitAndLoss';
@@ -51,6 +52,10 @@ export const Reports: React.FC<ReportsProps> = ({ isActive }) => {
   const [stockMovements, setStockMovements] = useState<StockMovement[]>([]);
   const [balancesData, setBalancesData] = useState<any>(null);
   const [repReport, setRepReport] = useState<RepPerformanceReport | null>(null);
+  // Selected rep on the Reps tab: their credit bills (item by item) and returns deducted from them
+  const [selectedRepId, setSelectedRepId] = useState<string>('');
+  const [repDetail, setRepDetail] = useState<RepDetailReport | null>(null);
+  const [repDetailLoading, setRepDetailLoading] = useState<boolean>(false);
 
   // Returns Report Data & Filters
   const [returnsReport, setReturnsReport] = useState<VehicleReturnsReport | null>(null);
@@ -113,8 +118,29 @@ export const Reports: React.FC<ReportsProps> = ({ isActive }) => {
     );
   };
 
+  const loadRepDetail = async (repId: string) => {
+    if (!repId) {
+      setRepDetail(null);
+      return;
+    }
+    setRepDetailLoading(true);
+    try {
+      setRepDetail(await ReportService.getRepDetail(repId, dateRange.from, dateRange.to));
+    } catch (err) {
+      console.error('Failed to load rep detail', err);
+      setRepDetail(null);
+    } finally {
+      setRepDetailLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    if (activeTab === 'REPS') loadRepDetail(selectedRepId);
+  }, [activeTab, selectedRepId, dateRange]);
+
   useLiveRefresh(() => {
     loadActiveReport();
+    if (activeTab === 'REPS' && selectedRepId) loadRepDetail(selectedRepId);
   }, { isActive });
 
   useEffect(() => {
@@ -458,8 +484,40 @@ export const Reports: React.FC<ReportsProps> = ({ isActive }) => {
       };
     } else if (activeTab === 'REPS' && repReport) {
       const s = repReport.summary;
+      const detail = selectedRepId && repDetail?.rep.id === selectedRepId ? repDetail : null;
+      const printOrders = selectedRepId ? repReport.repOrders.filter((o) => o.repId === selectedRepId) : repReport.repOrders;
+      const detailTables: PrintReport['tables'] = detail ? [
+        {
+          title: `Items Sold on Credit — ${detail.rep.fullName} (${detail.creditBills.length} bills)`,
+          columns: [
+            { label: 'Bill #' }, { label: 'Date' }, { label: 'Customer' }, { label: 'Item' },
+            { label: 'Qty', align: 'right' }, { label: 'Rate', align: 'right' }, { label: 'Amount', align: 'right' },
+            { label: 'Bill Due', align: 'right' }
+          ],
+          rows: detail.creditBills.flatMap((b) => b.items.map((it, idx) => [
+            idx === 0 ? b.billNumber : '', idx === 0 ? fmtDate(b.createdAt) : '', idx === 0 ? b.customerName : '',
+            it.productName, `${it.quantity}${it.freeQuantity > 0 ? ` +${it.freeQuantity} free` : ''} ${it.unit}`,
+            m(it.unitPrice), m(it.lineTotal), idx === 0 ? m(b.balance) : ''
+          ])),
+          footer: ['TOTAL', '', '', '', '', '', '', m(detail.creditTotals.balance)]
+        },
+        {
+          title: `Return Items Deducted — ${detail.rep.fullName} (${detail.returnItems.length})`,
+          columns: [
+            { label: 'Date' }, { label: 'Customer' }, { label: 'Item' }, { label: 'Qty', align: 'right' },
+            { label: 'Rate', align: 'right' }, { label: 'Value', align: 'right' }, { label: 'Type' },
+            { label: 'Original Bill' }, { label: 'Collected On' }
+          ],
+          rows: detail.returnItems.map((r) => [
+            fmtDate(r.createdAt), r.customerName, r.productName, `${r.quantity} ${r.unit}`, m(r.unitPrice), m(r.total),
+            r.returnType === 'RESALE' ? 'Good' : 'Damaged', r.sourceBillNumber || 'Older paper bill',
+            `${r.collectedBillNumber}${r.collectedByName ? ` (${r.collectedByName})` : ''}`
+          ]),
+          footer: ['TOTAL', '', '', String(detail.returnTotals.quantity), '', m(detail.returnTotals.value), '', '', '']
+        }
+      ] : [];
       report = {
-        title: 'Sales Reps Performance Report',
+        title: detail ? `Sales Rep Report — ${detail.rep.fullName}` : 'Sales Reps Performance Report',
         subtitle: period,
         orientation: 'landscape',
         summary: [
@@ -486,20 +544,21 @@ export const Reports: React.FC<ReportsProps> = ({ isActive }) => {
             ])
           },
           {
-            title: `Rep Bills (${repReport.repOrders.length})`,
+            title: `Rep Bills (${printOrders.length})`,
             columns: [
               { label: 'Bill #' }, { label: 'Date' }, { label: 'Rep' }, { label: 'Customer' }, { label: 'Route' },
               { label: 'Net Total', align: 'right' }, { label: 'Cash', align: 'right' }, { label: 'Balance', align: 'right' },
               { label: 'Method' }, { label: 'Status' }
             ],
-            rows: repReport.repOrders.map((o) => [
+            rows: printOrders.map((o) => [
               o.paperBillNumber || o.orderNumber, fmtDate(o.createdAt), o.repName, o.customerName, o.routeName || '',
               m(o.netTotal), m(o.cashReceived), m(o.balanceAmount), o.paymentMethod, o.paymentStatus
             ]),
-            footer: ['TOTAL', '', '', '', '', m(repReport.repOrders.reduce((a, o) => a + (o.netTotal || 0), 0)),
-              m(repReport.repOrders.reduce((a, o) => a + (o.cashReceived || 0), 0)),
-              m(repReport.repOrders.reduce((a, o) => a + (o.balanceAmount || 0), 0)), '', '']
-          }
+            footer: ['TOTAL', '', '', '', '', m(printOrders.reduce((a, o) => a + (o.netTotal || 0), 0)),
+              m(printOrders.reduce((a, o) => a + (o.cashReceived || 0), 0)),
+              m(printOrders.reduce((a, o) => a + (o.balanceAmount || 0), 0)), '', '']
+          },
+          ...detailTables
         ]
       };
     }
@@ -512,7 +571,7 @@ export const Reports: React.FC<ReportsProps> = ({ isActive }) => {
   };
 
   return (
-    <div className="p-4 sm:p-6 lg:p-8 max-w-7xl mx-auto space-y-4 sm:space-y-6 overflow-y-auto h-full pb-24 md:pb-8">
+    <div className="p-4 sm:p-6 lg:p-8 space-y-4 sm:space-y-6 overflow-y-auto h-full pb-24 md:pb-8">
       {/* Header */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 sm:gap-4 border-b border-slate-200/80 pb-4 sm:pb-6 print:hidden">
         <div>
@@ -1293,7 +1352,10 @@ export const Reports: React.FC<ReportsProps> = ({ isActive }) => {
             );
           }
 
-          const { summary, repSummaries, repOrders } = repReport;
+          const { summary, repSummaries } = repReport;
+          const repOrders = selectedRepId
+            ? repReport.repOrders.filter((o) => o.repId === selectedRepId)
+            : repReport.repOrders;
           const cashRatio = summary.totalRepSales > 0 ? (summary.totalRepCash / summary.totalRepSales) * 100 : 0;
           const creditRatio = summary.totalRepSales > 0 ? (summary.totalRepCredit / summary.totalRepSales) * 100 : 0;
 
@@ -1520,6 +1582,16 @@ export const Reports: React.FC<ReportsProps> = ({ isActive }) => {
                   })}
                 </div>
               </div>
+
+              {/* Selected rep: credit items & returns deducted */}
+              <RepCreditReturnsPanel
+                reps={repSummaries.map((r) => ({ id: r.repId, fullName: r.fullName }))}
+                selectedRepId={selectedRepId}
+                onSelectRep={setSelectedRepId}
+                detail={repDetail}
+                loading={repDetailLoading}
+                periodLabel={getPresetLabel()}
+              />
 
               {/* Rep Orders Detailed Ledger Table */}
               <div className="bg-white border border-slate-200/80 rounded-2xl overflow-hidden shadow-2xs">

@@ -1,0 +1,236 @@
+import React from 'react';
+import { CreditCard, RotateCcw, UserRound } from 'lucide-react';
+import { RepDetailReport } from '../types';
+import { useCurrency } from '../context/CurrencyContext';
+
+interface RepCreditReturnsPanelProps {
+  reps: { id: string; fullName: string }[];
+  selectedRepId: string;
+  onSelectRep: (repId: string) => void;
+  detail: RepDetailReport | null;
+  loading: boolean;
+  periodLabel: string;
+}
+
+const fmtDay = (d?: string | null) =>
+  d ? new Date(d).toLocaleDateString(undefined, { day: '2-digit', month: 'short', year: 'numeric' }) : '';
+
+export const RepCreditReturnsPanel: React.FC<RepCreditReturnsPanelProps> = ({
+  reps,
+  selectedRepId,
+  onSelectRep,
+  detail,
+  loading,
+  periodLabel
+}) => {
+  const { formatMoney } = useCurrency();
+  const showDetail = !!selectedRepId && !!detail && detail.rep.id === selectedRepId;
+
+  return (
+    <div className="bg-white border border-slate-200/80 rounded-2xl overflow-hidden shadow-2xs">
+      <div className="px-5 py-3.5 border-b border-slate-100 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 bg-slate-50/50">
+        <div>
+          <span className="text-xs font-bold text-slate-800 uppercase tracking-wider flex items-center gap-1.5">
+            <UserRound className="w-3.5 h-3.5 text-blue-600" />
+            Rep Credit Items &amp; Returns
+          </span>
+          <p className="text-[11px] text-slate-500 mt-0.5">
+            Items sold on credit and return items deducted from the selected rep • {periodLabel}
+          </p>
+        </div>
+        <select
+          value={selectedRepId}
+          onChange={(e) => onSelectRep(e.target.value)}
+          className="bg-white border border-slate-200 rounded-xl px-3 py-2 text-xs font-semibold text-slate-800 focus:outline-none focus:ring-2 focus:ring-blue-500 min-w-[200px] cursor-pointer"
+        >
+          <option value="">Select a rep…</option>
+          {reps.map((r) => (
+            <option key={r.id} value={r.id}>{r.fullName}</option>
+          ))}
+        </select>
+      </div>
+
+      {!selectedRepId ? (
+        <div className="py-8 text-center text-xs text-slate-400 font-semibold">
+          Select a rep to see their credit bills and the returns deducted from them.
+        </div>
+      ) : loading && !showDetail ? (
+        <div className="py-8 text-center text-xs text-slate-400 font-semibold">Loading…</div>
+      ) : !showDetail ? (
+        <div className="py-8 text-center text-xs text-rose-500 font-semibold">Could not load this rep's details.</div>
+      ) : (
+        <div className="p-4 sm:p-5 space-y-6">
+          {/* Totals */}
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+            <div className="p-3 rounded-xl border border-slate-200 bg-slate-50/60">
+              <div className="text-[10px] font-bold uppercase tracking-wider text-slate-500">Credit Bills</div>
+              <div className="text-lg font-bold text-slate-900">{detail!.creditTotals.bills}</div>
+            </div>
+            <div className="p-3 rounded-xl border border-slate-200 bg-slate-50/60">
+              <div className="text-[10px] font-bold uppercase tracking-wider text-slate-500">Credit Outstanding</div>
+              <div className="text-lg font-bold text-slate-900">{formatMoney(detail!.creditTotals.balance)}</div>
+            </div>
+            <div className="p-3 rounded-xl border border-slate-200 bg-slate-50/60">
+              <div className="text-[10px] font-bold uppercase tracking-wider text-slate-500">Return Items</div>
+              <div className="text-lg font-bold text-slate-900">{detail!.returnTotals.quantity}</div>
+            </div>
+            <div className="p-3 rounded-xl border border-slate-200 bg-slate-50/60">
+              <div className="text-[10px] font-bold uppercase tracking-wider text-slate-500">Returns Deducted</div>
+              <div className="text-lg font-bold text-slate-900">-{formatMoney(detail!.returnTotals.value)}</div>
+            </div>
+          </div>
+
+          {/* 1. Items sold on credit */}
+          <section>
+            <h4 className="text-xs font-bold text-slate-800 uppercase tracking-wider flex items-center gap-1.5 mb-2.5">
+              <CreditCard className="w-3.5 h-3.5 text-slate-500" />
+              Items Sold on Credit ({detail!.creditBills.length} bills)
+            </h4>
+            {detail!.creditBills.length === 0 ? (
+              <p className="text-xs text-slate-400 font-medium py-3">No unpaid or part-paid bills in this period.</p>
+            ) : (
+              <div className="space-y-2.5">
+                {detail!.creditBills.map((b) => (
+                  <div key={b.orderId} className="border border-slate-200 rounded-xl overflow-hidden">
+                    <div className="px-3.5 py-2.5 bg-slate-50 flex flex-wrap items-center justify-between gap-x-4 gap-y-1">
+                      <div className="text-xs">
+                        <span className="font-mono font-bold text-slate-900">#{b.billNumber}</span>
+                        <span className="text-slate-400 mx-1.5">•</span>
+                        <span className="text-slate-500">{fmtDay(b.createdAt)}</span>
+                        <span className="text-slate-400 mx-1.5">•</span>
+                        <span className="font-semibold text-slate-800">{b.customerName}</span>
+                        {b.customerCode && <span className="text-slate-400"> ({b.customerCode})</span>}
+                      </div>
+                      <div className="text-xs flex items-center gap-3">
+                        <span className="text-slate-500">Bill {formatMoney(b.netTotal)}</span>
+                        <span className="text-slate-500">Paid {formatMoney(b.paidAmount)}</span>
+                        <span className="font-bold text-slate-900">Due {formatMoney(b.balance)}</span>
+                        <span className={`text-[10px] font-bold px-2 py-0.5 rounded-md border ${
+                          b.paymentStatus === 'PARTIAL'
+                            ? 'bg-amber-50 text-amber-700 border-amber-200'
+                            : 'bg-slate-100 text-slate-700 border-slate-200'
+                        }`}>
+                          {b.paymentStatus === 'PARTIAL' ? 'Part-paid' : 'Unpaid'}
+                        </span>
+                      </div>
+                    </div>
+                    <table className="w-full text-xs">
+                      <thead>
+                        <tr className="text-[10px] uppercase tracking-wider text-slate-400 border-b border-slate-100">
+                          <th className="text-left font-bold py-1.5 px-3.5">Item</th>
+                          <th className="text-right font-bold py-1.5 px-3.5">Qty</th>
+                          <th className="text-right font-bold py-1.5 px-3.5">Rate</th>
+                          <th className="text-right font-bold py-1.5 px-3.5">Amount</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {b.items.map((it, idx) => (
+                          <tr key={idx} className="border-b border-slate-50 last:border-0">
+                            <td className="py-1.5 px-3.5 text-slate-800">
+                              {it.productName}
+                              {it.sku && <span className="text-slate-400"> ({it.sku})</span>}
+                            </td>
+                            <td className="py-1.5 px-3.5 text-right text-slate-700 whitespace-nowrap">
+                              {it.quantity} {it.unit}
+                              {it.freeQuantity > 0 && <span className="text-slate-400"> +{it.freeQuantity} free</span>}
+                            </td>
+                            <td className="py-1.5 px-3.5 text-right text-slate-700">{formatMoney(it.unitPrice)}</td>
+                            <td className="py-1.5 px-3.5 text-right font-semibold text-slate-900">{formatMoney(it.lineTotal)}</td>
+                          </tr>
+                        ))}
+                        {b.returnAmount > 0 && (
+                          <tr>
+                            <td colSpan={3} className="py-1.5 px-3.5 text-right text-slate-500">Returns on this bill</td>
+                            <td className="py-1.5 px-3.5 text-right font-semibold text-slate-700">-{formatMoney(b.returnAmount)}</td>
+                          </tr>
+                        )}
+                      </tbody>
+                    </table>
+                  </div>
+                ))}
+              </div>
+            )}
+          </section>
+
+          {/* 2. Returns deducted from this rep */}
+          <section>
+            <h4 className="text-xs font-bold text-slate-800 uppercase tracking-wider flex items-center gap-1.5 mb-2.5">
+              <RotateCcw className="w-3.5 h-3.5 text-slate-500" />
+              Return Items Deducted from This Rep ({detail!.returnItems.length})
+            </h4>
+            {detail!.returnItems.length === 0 ? (
+              <p className="text-xs text-slate-400 font-medium py-3">No returns deducted from this rep in this period.</p>
+            ) : (
+              <div className="overflow-x-auto border border-slate-200 rounded-xl">
+                <table className="w-full text-xs min-w-[760px]">
+                  <thead className="bg-slate-50">
+                    <tr className="text-[10px] uppercase tracking-wider text-slate-500 border-b border-slate-200">
+                      <th className="text-left font-bold py-2 px-3">Date</th>
+                      <th className="text-left font-bold py-2 px-3">Customer</th>
+                      <th className="text-left font-bold py-2 px-3">Item</th>
+                      <th className="text-right font-bold py-2 px-3">Qty</th>
+                      <th className="text-right font-bold py-2 px-3">Rate</th>
+                      <th className="text-right font-bold py-2 px-3">Value</th>
+                      <th className="text-left font-bold py-2 px-3">Type</th>
+                      <th className="text-left font-bold py-2 px-3">Original Bill</th>
+                      <th className="text-left font-bold py-2 px-3">Collected On</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {detail!.returnItems.map((r) => (
+                      <tr key={r.id} className="border-b border-slate-100 last:border-0">
+                        <td className="py-2 px-3 text-slate-600 whitespace-nowrap">{fmtDay(r.createdAt)}</td>
+                        <td className="py-2 px-3 text-slate-800 font-semibold">{r.customerName}</td>
+                        <td className="py-2 px-3 text-slate-800">
+                          {r.productName}
+                          {r.reason && <div className="text-[10px] text-slate-400">{r.reason}</div>}
+                        </td>
+                        <td className="py-2 px-3 text-right text-slate-700 whitespace-nowrap">{r.quantity} {r.unit}</td>
+                        <td className="py-2 px-3 text-right text-slate-700">{formatMoney(r.unitPrice)}</td>
+                        <td className="py-2 px-3 text-right font-semibold text-slate-900">-{formatMoney(r.total)}</td>
+                        <td className="py-2 px-3">
+                          <span className={`text-[10px] font-bold px-2 py-0.5 rounded-md border ${
+                            r.returnType === 'RESALE'
+                              ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                              : 'bg-rose-50 text-rose-700 border-rose-200'
+                          }`}>
+                            {r.returnType === 'RESALE' ? 'Good' : 'Damaged'}
+                          </span>
+                        </td>
+                        <td className="py-2 px-3 text-slate-700 whitespace-nowrap">
+                          {r.sourceBillNumber ? (
+                            <>
+                              <span className="font-mono">#{r.sourceBillNumber}</span>
+                              <div className="text-[10px] text-slate-400">{fmtDay(r.sourceBillDate)}</div>
+                            </>
+                          ) : (
+                            <span className="text-slate-400">Older paper bill</span>
+                          )}
+                        </td>
+                        <td className="py-2 px-3 text-slate-700 whitespace-nowrap">
+                          <span className="font-mono">#{r.collectedBillNumber}</span>
+                          {r.collectedByName && <div className="text-[10px] text-slate-400">by {r.collectedByName}</div>}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                  <tfoot className="bg-slate-50 border-t border-slate-200">
+                    <tr className="font-bold text-slate-900">
+                      <td colSpan={3} className="py-2 px-3">Total</td>
+                      <td className="py-2 px-3 text-right">{detail!.returnTotals.quantity}</td>
+                      <td />
+                      <td className="py-2 px-3 text-right">-{formatMoney(detail!.returnTotals.value)}</td>
+                      <td colSpan={3} />
+                    </tr>
+                  </tfoot>
+                </table>
+              </div>
+            )}
+          </section>
+        </div>
+      )}
+    </div>
+  );
+};
+
+export default RepCreditReturnsPanel;
