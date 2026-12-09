@@ -1,5 +1,6 @@
 import React from 'react';
-import { CreditCard, RotateCcw, UserRound } from 'lucide-react';
+import { CreditCard, Printer, RotateCcw, UserRound } from 'lucide-react';
+import { printReport, fmtDate } from '../utils/reportPrint';
 import { RepDetailReport } from '../types';
 import { useCurrency } from '../context/CurrencyContext';
 
@@ -25,6 +26,43 @@ export const RepCreditReturnsPanel: React.FC<RepCreditReturnsPanelProps> = ({
 }) => {
   const { formatMoney } = useCurrency();
   const showDetail = !!selectedRepId && !!detail && detail.rep.id === selectedRepId;
+
+  // Clean A4 document of this rep's credit bills, item by item
+  const handlePrintCredit = () => {
+    if (!detail) return;
+    const m = (v?: number | null) => formatMoney(v || 0);
+    const t = detail.creditTotals;
+    printReport({
+      title: `Items Sold on Credit — ${detail.rep.fullName}`,
+      subtitle: `Period: ${periodLabel}`,
+      jobName: `Credit Items - ${detail.rep.fullName} - ${periodLabel}`,
+      orientation: 'portrait',
+      summary: [
+        { label: 'Sales Rep', value: detail.rep.fullName },
+        { label: 'Credit Bills', value: t.bills },
+        { label: 'Billed', value: m(t.billed) },
+        { label: 'Paid', value: m(t.paid) },
+        { label: 'Outstanding', value: m(t.balance) }
+      ],
+      tables: detail.creditBills.map((b) => ({
+        title: `Bill #${b.billNumber} • ${fmtDate(b.createdAt)} • ${b.customerName}${b.customerCode ? ` (${b.customerCode})` : ''}${b.customerPhone ? ` • ${b.customerPhone}` : ''} • ${b.paymentStatus === 'PARTIAL' ? 'Part-paid' : 'Unpaid'}`,
+        columns: [
+          { label: 'Item' }, { label: 'Qty', align: 'right' }, { label: 'Rate', align: 'right' }, { label: 'Amount', align: 'right' }
+        ],
+        rows: [
+          ...b.items.map((it) => [
+            `${it.productName}${it.sku ? ` (${it.sku})` : ''}`,
+            `${it.quantity}${it.freeQuantity > 0 ? ` +${it.freeQuantity} free` : ''} ${it.unit}`.trim(),
+            m(it.unitPrice),
+            m(it.lineTotal)
+          ]),
+          ...(b.returnAmount > 0 ? [['Less: returns on this bill', '', '', `-${m(b.returnAmount)}`]] : [])
+        ],
+        footer: [`Bill ${m(b.netTotal)}  •  Paid ${m(b.paidAmount)}`, '', 'Due', m(b.balance)],
+        emptyText: 'No items'
+      })),
+    });
+  };
 
   return (
     <div className="bg-white border border-slate-200/80 rounded-2xl overflow-hidden shadow-2xs">
@@ -82,10 +120,22 @@ export const RepCreditReturnsPanel: React.FC<RepCreditReturnsPanelProps> = ({
 
           {/* 1. Items sold on credit */}
           <section>
-            <h4 className="text-xs font-bold text-slate-800 uppercase tracking-wider flex items-center gap-1.5 mb-2.5">
-              <CreditCard className="w-3.5 h-3.5 text-slate-500" />
-              Items Sold on Credit ({detail!.creditBills.length} bills)
-            </h4>
+            <div className="flex items-center justify-between gap-2 mb-2.5">
+              <h4 className="text-xs font-bold text-slate-800 uppercase tracking-wider flex items-center gap-1.5">
+                <CreditCard className="w-3.5 h-3.5 text-slate-500" />
+                Items Sold on Credit ({detail!.creditBills.length} bills)
+              </h4>
+              {detail!.creditBills.length > 0 && (
+                <button
+                  type="button"
+                  onClick={handlePrintCredit}
+                  className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold shadow-2xs transition cursor-pointer"
+                >
+                  <Printer className="w-3.5 h-3.5" />
+                  Print
+                </button>
+              )}
+            </div>
             {detail!.creditBills.length === 0 ? (
               <p className="text-xs text-slate-400 font-medium py-3">No unpaid or part-paid bills in this period.</p>
             ) : (

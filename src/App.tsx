@@ -30,6 +30,7 @@ import { InvoiceModal } from './components/InvoiceModal';
 import { CurrencyProvider, useCurrency, CURRENCIES } from './context/CurrencyContext';
 import { Order, User } from './types';
 import { stopRepBackgroundTracking } from './services/backgroundLocation';
+import { OrderService } from './services/api';
 import sunbakersLogo from './assets/sunbakers-logo.png';
 import { useIdleLogout, isSessionExpired, markActivity, clearActivity } from './hooks/useIdleLogout';
 
@@ -53,6 +54,20 @@ export const AppContent: React.FC = () => {
   const [currentTab, setCurrentTab] = useState<string>('dashboard');
   const [isMobileDrawerOpen, setIsMobileDrawerOpen] = useState<boolean>(false);
   const [activeInvoiceOrder, setActiveInvoiceOrder] = useState<Order | null>(null);
+
+  // Open a bill. Lists (e.g. the dashboard) load bills without their items, so
+  // fetch the full bill (items & returns) and swap it in while it is still open.
+  const viewInvoice = (order: Order) => {
+    setActiveInvoiceOrder(order);
+    if (!order?.id) return;
+    OrderService.getById(order.id)
+      .then((full) => {
+        setActiveInvoiceOrder((current) => (current && current.id === order.id ? { ...order, ...full } : current));
+      })
+      .catch(() => {
+        // Offline or not found: keep showing what we have
+      });
+  };
 
   // Desktop sidebar show/hide (remembered between sessions; Ctrl+B toggles)
   const [isSidebarHidden, setIsSidebarHidden] = useState<boolean>(
@@ -189,7 +204,7 @@ export const AppContent: React.FC = () => {
               onNavigateToSettlement={() => setCurrentTab('lorry-settlement')}
               onNavigateToInventory={() => setCurrentTab('inventory')}
               onNavigateToExpenses={() => setCurrentTab('expenses')}
-              onViewInvoice={(order) => setActiveInvoiceOrder(order)}
+              onViewInvoice={viewInvoice}
             />
           </div>
 
@@ -215,7 +230,7 @@ export const AppContent: React.FC = () => {
           <div className={currentTab === 'bill-entry' ? '' : 'hidden'}>
             <BillEntry
               isActive={currentTab === 'bill-entry'}
-              onViewInvoice={(order) => setActiveInvoiceOrder(order)}
+              onViewInvoice={viewInvoice}
             />
           </div>
 
@@ -223,7 +238,7 @@ export const AppContent: React.FC = () => {
             <RepBilling
               isActive={currentTab === 'rep-billing'}
               user={currentUser}
-              onViewInvoice={(order) => setActiveInvoiceOrder(order)}
+              onViewInvoice={viewInvoice}
               onExitToMenu={() => setCurrentTab('dashboard')}
             />
           </div>
@@ -235,7 +250,7 @@ export const AppContent: React.FC = () => {
           <div className={currentTab === 'customers' ? '' : 'hidden'}>
             <Customers
               isActive={currentTab === 'customers'}
-              onViewInvoice={(order) => setActiveInvoiceOrder(order)}
+              onViewInvoice={viewInvoice}
             />
           </div>
 
@@ -246,7 +261,7 @@ export const AppContent: React.FC = () => {
           <div className={currentTab === 'cheques' ? '' : 'hidden'}>
             <Cheques
               isActive={currentTab === 'cheques'}
-              onViewInvoice={(order) => setActiveInvoiceOrder(order)}
+              onViewInvoice={viewInvoice}
             />
           </div>
 

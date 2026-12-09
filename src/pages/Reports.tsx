@@ -601,9 +601,9 @@ export const Reports: React.FC<ReportsProps> = ({ isActive }) => {
       </div>
 
       {/* Toolbar: Report Tabs & Date Range Filter Bar */}
-      <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3 sm:gap-4 print:hidden">
-        {/* Report Tabs */}
-        <div className="flex gap-1 sm:gap-1.5 bg-slate-200/60 p-1 sm:p-1.5 rounded-2xl w-full sm:w-fit overflow-x-auto pb-1 sm:pb-1.5">
+      <div className="flex flex-col gap-3 sm:gap-4 print:hidden">
+        {/* Report Tabs (wrap onto more lines so every report stays visible) */}
+        <div className="flex flex-wrap gap-1 sm:gap-1.5 bg-slate-200/60 p-1 sm:p-1.5 rounded-2xl w-full">
           <button
             onClick={() => setActiveTab('PNL')}
             className={`px-3 py-1.5 rounded-xl text-xs font-bold flex items-center gap-1.5 transition whitespace-nowrap ${activeTab === 'PNL' ? 'bg-white text-emerald-700 shadow-sm' : 'text-slate-700 hover:text-slate-900'
@@ -644,7 +644,7 @@ export const Reports: React.FC<ReportsProps> = ({ isActive }) => {
             className={`px-3 py-1.5 rounded-xl text-xs font-bold flex items-center gap-1.5 transition whitespace-nowrap ${activeTab === 'SALES' ? 'bg-white text-slate-900 shadow-sm' : 'text-slate-600 hover:text-slate-900'
               }`}
           >
-            <DollarSign className="w-3.5 h-3.5 text-amber-600" /> Driver Bills
+            <DollarSign className="w-3.5 h-3.5 text-amber-600" /> Sales & Bills
           </button>
           <button
             onClick={() => setActiveTab('FREE_ISSUES')}
