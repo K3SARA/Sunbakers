@@ -24,7 +24,7 @@ import { printReceiptElement } from '../utils/printHelper';
 import { printReport, PrintReport, fmtDate, fmtPct } from '../utils/reportPrint';
 import { RouteRankingChart } from '../components/RouteRankingChart';
 import { RepCreditReturnsPanel } from '../components/RepCreditReturnsPanel';
-import { StockMovement, Customer, LorryPerformanceReport, RepPerformanceReport, RepDetailReport, VehicleReturnsReport, SystemSettings } from '../types';
+import { Order, StockMovement, Customer, LorryPerformanceReport, RepPerformanceReport, RepDetailReport, VehicleReturnsReport, SystemSettings } from '../types';
 import { useCurrency } from '../context/CurrencyContext';
 import { DateRangeFilter, DatePreset } from '../components/DateRangeFilter';
 import { ProfitAndLoss } from './ProfitAndLoss';
@@ -33,9 +33,12 @@ import { useLiveRefresh } from '../hooks/useLiveRefresh';
 
 interface ReportsProps {
   isActive?: boolean;
+  onViewInvoice?: (order: Order) => void;
+  /** Admins only: open the bill editor */
+  onEditBill?: (orderId: string) => void;
 }
 
-export const Reports: React.FC<ReportsProps> = ({ isActive }) => {
+export const Reports: React.FC<ReportsProps> = ({ isActive, onViewInvoice, onEditBill }) => {
   const { formatMoney } = useCurrency();
   const [activeTab, setActiveTab] = useState<'PNL' | 'LORRIES' | 'RETURNS' | 'ROUTES' | 'SALES' | 'FREE_ISSUES' | 'STOCK' | 'BALANCES' | 'REPS'>('LORRIES');
   const [, setLoading] = useState(false);
@@ -1617,6 +1620,7 @@ export const Reports: React.FC<ReportsProps> = ({ isActive }) => {
                         <th className="py-3 px-3.5 text-right">Cash Received</th>
                         <th className="py-3 px-3.5">Method</th>
                         <th className="py-3 px-3.5 text-center">Status</th>
+                        {(onViewInvoice || onEditBill) && <th className="py-3 px-3.5 text-right">Action</th>}
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-slate-100">
@@ -1677,6 +1681,28 @@ export const Reports: React.FC<ReportsProps> = ({ isActive }) => {
                                 {ord.paymentStatus}
                               </span>
                             </td>
+                            {(onViewInvoice || onEditBill) && (
+                              <td className="py-3 px-3.5 text-right whitespace-nowrap">
+                                {onViewInvoice && (
+                                  <button
+                                    type="button"
+                                    onClick={() => onViewInvoice({ id: ord.orderId, orderNumber: ord.orderNumber } as Order)}
+                                    className="px-2.5 py-1 rounded-lg text-[11px] font-semibold text-slate-700 bg-slate-100 hover:bg-slate-200 cursor-pointer"
+                                  >
+                                    View
+                                  </button>
+                                )}
+                                {onEditBill && (
+                                  <button
+                                    type="button"
+                                    onClick={() => onEditBill(ord.orderId)}
+                                    className="ml-1.5 px-2.5 py-1 rounded-lg text-[11px] font-semibold text-blue-700 bg-blue-50 hover:bg-blue-100 cursor-pointer"
+                                  >
+                                    Edit
+                                  </button>
+                                )}
+                              </td>
+                            )}
                           </tr>
                         ))
                       )}
@@ -1695,6 +1721,7 @@ export const Reports: React.FC<ReportsProps> = ({ isActive }) => {
                         <td colSpan={2} className="py-3.5 px-3.5 text-center font-mono text-[11px] text-slate-700">
                           {Math.round(cashRatio)}% Cash Collected
                         </td>
+                        {(onViewInvoice || onEditBill) && <td />}
                       </tr>
                     </tfoot>
                   </table>

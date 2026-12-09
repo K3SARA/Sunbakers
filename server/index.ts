@@ -5143,6 +5143,208 @@ app.post('/api/orders', async (req: Request, res: Response) => {
 });
 
 // Update order status
+// Admin-only bill edit: items, quantities, prices and discount.
+// Stock, the active loading sheet and the customer's balance change by the difference only.
+// Returns and payments on the bill are kept as they are.
+app.put('/api/orders/:id/edit', async (req: Request, res: Response) => {
+  const { id } = req.params;
+  const { editedByUserId, items, discountAmount, discountPercentage, paperBillNumber } = req.body;
+
+  try {
+    const editor = typeof editedByUserId === 'string' && editedByUserId
+      ? await prisma.user.findUnique({ where: { id: editedByUserId }, select: { id: true, fullName: true, role: true } })
+      : null;
+    if (!editor || editor.role !== 'ADMIN') {
+      return res.status(403).json({ error: 'Only admins can edit bills.' });
+    }
+    if (!Array.isArray(items)) {
+      return res.status(400).json({ error: 'Bill items are required.' });
+    }
+
+    const updated = await prisma.$transaction(async (tx) => {
+      const existing = await tx.order.findUniqueOrThrow({
+        where: { id },
+        include: { items: true, customer: true, lorry: true }
+      });
+      if (existing.status === 'CANCELLED') throw new Error('Cancelled bills cannot be edited.');
+
+      // 1. New bill lines
+      const newLines: { productId: string; quantity: number; freeQuantity: number; unitPrice: number; lineTotal: number }[] = [];
+      const productNames = new Map<string, string>();
+      for (const it of items) {
+        const qty = Math.max(0, parseInt(it.quantity, 10) || 0);
+        const freeQty = Math.max(0, parseInt(it.freeQuantity, 10) || 0);
+        if (qty <= 0 && freeQty <= 0) continue;
+        const product = await tx.product.findUniqueOrThrow({ where: { id: String(it.productId) } });
+        productNames.set(product.id, product.name);
+        const price = parseFloat(it.unitPrice);
+        const unitPrice = Number.isFinite(price) && price >= 0 ? price : product.unitPrice;
+        newLines.push({ productId: product.id, quantity: qty, freeQuantity: freeQty, unitPrice, lineTotal: Math.round(unitPrice * qty * 100) / 100 });
+      }
+      if (newLines.length === 0 && (existing.returnAmount || 0) <= 0) {
+        throw new Error('A bill needs at least one item. To remove the whole bill, cancel it instead.');
+      }
+
+      // 2. Unit differences per product (sold + free)
+      const diff = new Map<string, { oldSold: number; newSold: number; oldFree: number; newFree: number }>();
+      const entry = (pid: string) => {
+        if (!diff.has(pid)) diff.set(pid, { oldSold: 0, newSold: 0, oldFree: 0, newFree: 0 });
+        return diff.get(pid)!;
+      };
+      existing.items.forEach(i => { const d = entry(i.productId); d.oldSold += i.quantity; d.oldFree += i.freeQuantity || 0; });
+      newLines.forEach(i => { const d = entry(i.productId); d.newSold += i.quantity; d.newFree += i.freeQuantity; });
+
+      // Loading sheet that this bill was made on (only if it is still open)
+      let activeLoading = existing.lorryId
+        ? await tx.lorryLoading.findFirst({
+            where: { lorryId: existing.lorryId, status: { in: ['LOADED', 'IN_TRANSIT'] } },
+            orderBy: { date: 'desc' },
+            include: { items: true }
+          })
+        : null;
+      if (activeLoading && existing.createdAt < activeLoading.createdAt) activeLoading = null;
+
+      const billRef = existing.paperBillNumber || existing.orderNumber;
+      for (const [productId, d] of diff) {
+        const delta = (d.newSold + d.newFree) - (d.oldSold + d.oldFree);
+        const name = productNames.get(productId)
+          || (await tx.product.findUnique({ where: { id: productId }, select: { name: true } }))?.name
+          || 'item';
+
+        if (delta > 0) {
+          // More units on the bill: take them from the lorry (lorry bills) or the warehouse
+          if (existing.lorryId) {
+            const ls = await tx.lorryStock.findUnique({
+              where: { lorryId_productId: { lorryId: existing.lorryId, productId } }
+            });
+            const reg = ls?.quantity || 0;
+            const free = ls?.freeQuantity || 0;
+            if (reg + free < delta) {
+              throw new Error(`Not enough stock on lorry ${existing.lorry?.vehicleNumber || ''} for "${name}": ${reg + free} available, edit needs ${delta} more.`);
+            }
+            const fromReg = Math.min(reg, delta);
+            await tx.lorryStock.update({
+              where: { lorryId_productId: { lorryId: existing.lorryId, productId } },
+              data: {
+                quantity: fromReg > 0 ? { decrement: fromReg } : undefined,
+                freeQuantity: delta - fromReg > 0 ? { decrement: delta - fromReg } : undefined
+              }
+            });
+          } else {
+            const prod = await tx.product.findUniqueOrThrow({ where: { id: productId } });
+            const reg = prod.currentStock || 0;
+            const free = prod.freeStock || 0;
+            if (reg + free < delta) {
+              throw new Error(`Not enough warehouse stock for "${name}": ${reg + free} available, edit needs ${delta} more.`);
+            }
+            const fromReg = Math.min(reg, delta);
+            await tx.product.update({
+              where: { id: productId },
+              data: {
+                currentStock: fromReg > 0 ? { decrement: fromReg } : undefined,
+                freeStock: delta - fromReg > 0 ? { decrement: delta - fromReg } : undefined
+              }
+            });
+            await tx.stockMovement.create({
+              data: { productId, type: 'OUTBOUND', quantity: -delta, referenceId: billRef, notes: `Bill #${billRef} edited: ${delta} more units` }
+            });
+          }
+        } else if (delta < 0) {
+          // Fewer units on the bill: put them back where they came from
+          const back = -delta;
+          if (existing.lorryId) {
+            await tx.lorryStock.upsert({
+              where: { lorryId_productId: { lorryId: existing.lorryId, productId } },
+              update: { quantity: { increment: back } },
+              create: { lorryId: existing.lorryId, productId, quantity: back }
+            });
+          } else {
+            await tx.product.update({ where: { id: productId }, data: { currentStock: { increment: back } } });
+            await tx.stockMovement.create({
+              data: { productId, type: 'RETURN', quantity: back, referenceId: billRef, notes: `Bill #${billRef} edited: ${back} units back to stock` }
+            });
+          }
+        }
+
+        if (activeLoading) {
+          const li = activeLoading.items.find(x => x.productId === productId);
+          const soldDelta = d.newSold - d.oldSold;
+          const freeDelta = d.newFree - d.oldFree;
+          if (li && (soldDelta !== 0 || freeDelta !== 0)) {
+            await tx.lorryLoadingItem.update({
+              where: { id: li.id },
+              data: { soldQty: { increment: soldDelta }, freeQty: { increment: freeDelta } }
+            });
+          }
+        }
+      }
+
+      // 3. Totals
+      const subtotal = Math.round(newLines.reduce((a, l) => a + l.lineTotal, 0) * 100) / 100;
+      let discount = existing.discountAmount || 0;
+      const reqAmount = discountAmount !== undefined && discountAmount !== null && discountAmount !== '' ? parseFloat(discountAmount) : NaN;
+      const reqPct = discountPercentage !== undefined && discountPercentage !== null && discountPercentage !== '' ? parseFloat(discountPercentage) : NaN;
+      if (Number.isFinite(reqAmount)) discount = reqAmount;
+      else if (Number.isFinite(reqPct)) discount = (subtotal * Math.min(100, Math.max(0, reqPct))) / 100;
+      discount = Math.round(Math.min(subtotal, Math.max(0, discount)) * 100) / 100;
+
+      const returnAmount = existing.returnAmount || 0;
+      const netTotal = Math.max(0, Math.round((subtotal - discount - returnAmount) * 100) / 100);
+      const paid = Math.max(existing.paidAmount || 0, existing.cashReceived || 0);
+
+      const oldBalance = existing.balanceAmount > 0 ? existing.balanceAmount : Math.max(0, existing.netTotal - paid);
+      const newBalance = Math.max(0, netTotal - paid);
+      const oldExcess = Math.max(0, paid - existing.netTotal);
+      const newExcess = Math.max(0, paid - netTotal);
+      const outstandingDelta = (newBalance - oldBalance) - (newExcess - oldExcess);
+
+      if (Math.abs(outstandingDelta) > 0.009 && existing.customer?.code !== 'WALK-IN') {
+        await tx.customer.update({
+          where: { id: existing.customerId },
+          data: { outstandingBalance: { increment: outstandingDelta } }
+        });
+      }
+
+      if (activeLoading && Math.abs(netTotal - existing.netTotal) > 0.009) {
+        await tx.lorryLoading.update({
+          where: { id: activeLoading.id },
+          data: { totalSalesAmount: { increment: netTotal - existing.netTotal } }
+        });
+      }
+
+      const paymentStatus = newBalance <= 0.009 ? 'PAID' : (paid > 0 ? 'PARTIAL' : 'UNPAID');
+      const stamp = new Date().toLocaleString('en-GB', { dateStyle: 'short', timeStyle: 'short' });
+      const auditNote = `[Edited by ${editor.fullName} on ${stamp}: Rs. ${existing.netTotal.toFixed(2)} → Rs. ${netTotal.toFixed(2)}]`;
+
+      await tx.orderItem.deleteMany({ where: { orderId: id } });
+      return tx.order.update({
+        where: { id },
+        data: {
+          paperBillNumber: typeof paperBillNumber === 'string' ? (paperBillNumber.trim() || null) : undefined,
+          subtotal,
+          discountAmount: discount,
+          netTotal,
+          balanceAmount: newBalance,
+          paymentStatus,
+          notes: [existing.notes, auditNote].filter(Boolean).join('\n'),
+          items: { create: newLines }
+        },
+        include: {
+          customer: true,
+          lorry: true,
+          route: true,
+          items: { include: { product: true } },
+          returns: { include: { product: true } }
+        }
+      });
+    });
+
+    res.json(updated);
+  } catch (error: any) {
+    res.status(400).json({ error: error.message });
+  }
+});
+
 app.patch('/api/orders/:id/status', async (req: Request, res: Response) => {
   const { id } = req.params;
   const { status } = req.body;

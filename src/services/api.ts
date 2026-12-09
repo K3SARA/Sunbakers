@@ -216,6 +216,15 @@ export const OrderService = {
       .then(r => r.data),
   getById: (id: string) =>
     api.get<Order>(`/orders/${id}`).then(r => r.data),
+  /** Admin-only: change a bill's items, prices and discount */
+  edit: (id: string, payload: {
+    editedByUserId: string;
+    items: { productId: string; quantity: number; freeQuantity?: number; unitPrice: number }[];
+    discountAmount?: number;
+    discountPercentage?: number;
+    paperBillNumber?: string;
+  }) =>
+    api.put<Order>(`/orders/${id}/edit`, payload).then(r => r.data),
   create: (payload: {
     orderNumber?: string;
     customerId?: string;

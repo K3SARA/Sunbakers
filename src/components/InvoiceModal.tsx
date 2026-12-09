@@ -6,7 +6,8 @@ import {
   FileText,
   Check,
   Loader2,
-  Smartphone
+  Smartphone,
+  Pencil
 } from 'lucide-react';
 import { Order, SystemSettings } from '../types';
 import sunbakersLogo from '../assets/sunbakers-logo.png';
@@ -21,6 +22,8 @@ interface InvoiceModalProps {
   order: Order | null;
   onClose: () => void;
   defaultFormat?: '80mm' | 'a4';
+  /** Shown only to admins: opens the bill editor */
+  onEdit?: () => void;
 }
 
 /**
@@ -55,7 +58,8 @@ function normalizeOrder(order: Order | null): Order | null {
 export const InvoiceModal: React.FC<InvoiceModalProps> = ({
   order: rawOrder,
   onClose,
-  defaultFormat = '80mm'
+  defaultFormat = '80mm',
+  onEdit
 }) => {
   const order = React.useMemo(() => normalizeOrder(rawOrder), [rawOrder]);
   const { formatMoney } = useCurrency();
@@ -162,6 +166,18 @@ export const InvoiceModal: React.FC<InvoiceModalProps> = ({
           </div>
 
           <div className="flex items-center gap-1.5">
+            {onEdit && order.status !== 'CANCELLED' && order.id && (
+              <button
+                type="button"
+                onClick={onEdit}
+                className="px-2.5 sm:px-3 py-1.5 bg-white border border-slate-200 hover:bg-slate-100 text-slate-800 rounded-xl text-xs font-bold flex items-center gap-1.5 shadow-2xs transition cursor-pointer"
+                title="Edit this bill (admin)"
+              >
+                <Pencil className="w-3.5 h-3.5 text-blue-600" />
+                <span className="hidden sm:inline">Edit Bill</span>
+              </button>
+            )}
+
             {/* Direct Bluetooth Print button */}
             <button
               type="button"

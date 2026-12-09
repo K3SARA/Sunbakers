@@ -27,6 +27,7 @@ import { LiveMap } from './pages/LiveMap';
 import { Login } from './pages/Login';
 import { RepMobilePortal } from './pages/RepMobilePortal';
 import { InvoiceModal } from './components/InvoiceModal';
+import { BillEditModal } from './components/BillEditModal';
 import { CurrencyProvider, useCurrency, CURRENCIES } from './context/CurrencyContext';
 import { Order, User } from './types';
 import { stopRepBackgroundTracking } from './services/backgroundLocation';
@@ -54,6 +55,14 @@ export const AppContent: React.FC = () => {
   const [currentTab, setCurrentTab] = useState<string>('dashboard');
   const [isMobileDrawerOpen, setIsMobileDrawerOpen] = useState<boolean>(false);
   const [activeInvoiceOrder, setActiveInvoiceOrder] = useState<Order | null>(null);
+
+  // Admin bill editor (always works on the full bill, freshly loaded)
+  const [editingOrder, setEditingOrder] = useState<Order | null>(null);
+  const openBillEditor = (orderId: string) => {
+    OrderService.getById(orderId)
+      .then(setEditingOrder)
+      .catch(() => alert('Could not load this bill for editing. Check the connection and try again.'));
+  };
 
   // Open a bill. Lists (e.g. the dashboard) load bills without their items, so
   // fetch the full bill (items & returns) and swap it in while it is still open.
@@ -266,7 +275,11 @@ export const AppContent: React.FC = () => {
           </div>
 
           <div className={currentTab === 'reports' ? '' : 'hidden'}>
-            <Reports isActive={currentTab === 'reports'} />
+            <Reports
+              isActive={currentTab === 'reports'}
+              onViewInvoice={viewInvoice}
+              onEditBill={currentUser.role === 'ADMIN' ? openBillEditor : undefined}
+            />
           </div>
 
           <div className={currentTab === 'expenses' ? '' : 'hidden'}>
@@ -317,7 +330,24 @@ export const AppContent: React.FC = () => {
       <InvoiceModal
         order={activeInvoiceOrder}
         onClose={() => setActiveInvoiceOrder(null)}
+        onEdit={
+          currentUser.role === 'ADMIN' && activeInvoiceOrder
+            ? () => openBillEditor(activeInvoiceOrder.id)
+            : undefined
+        }
       />
+
+      {editingOrder && (
+        <BillEditModal
+          order={editingOrder}
+          editorUserId={currentUser.id}
+          onClose={() => setEditingOrder(null)}
+          onSaved={(updated) => {
+            setEditingOrder(null);
+            setActiveInvoiceOrder((current) => (current && current.id === updated.id ? updated : current));
+          }}
+        />
+      )}
       {idleWarning}
     </div>
   );
