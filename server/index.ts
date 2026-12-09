@@ -16,18 +16,40 @@ function clampDiscountPercent(value: unknown): number {
 // so add columns introduced after release here before any request is served.
 async function ensureSchemaUpgrades() {
   const isSqlite = (process.env.DATABASE_URL || '').startsWith('file:');
-  try {
-    if (isSqlite) {
-      const cols = await prisma.$queryRawUnsafe<Array<{ name: string }>>(`PRAGMA table_info("Product")`);
-      if (cols.length > 0 && !cols.some(c => c.name === 'discountPercent')) {
-        await prisma.$executeRawUnsafe(`ALTER TABLE "Product" ADD COLUMN "discountPercent" REAL NOT NULL DEFAULT 0`);
-        console.log('[Schema Upgrade] Added Product.discountPercent');
+  // [table, column, SQLite type, PostgreSQL type]
+  const columns: Array<[string, string, string, string]> = [
+    ['Product', 'discountPercent', 'REAL NOT NULL DEFAULT 0', 'DOUBLE PRECISION NOT NULL DEFAULT 0'],
+    ['Product', 'isFilling', 'BOOLEAN NOT NULL DEFAULT false', 'BOOLEAN NOT NULL DEFAULT false'],
+    ['Order', 'repId', 'TEXT', 'TEXT'],
+    ['OrderReturn', 'attributedRepId', 'TEXT', 'TEXT']
+  ];
+  const indexes: Array<[string, string, string]> = [
+    ['Order_repId_idx', 'Order', 'repId'],
+    ['OrderReturn_attributedRepId_idx', 'OrderReturn', 'attributedRepId']
+  ];
+  // Decimal stock columns (Float) need no change on SQLite: its integer columns also store decimals.
+
+  for (const [table, column, sqliteType, pgType] of columns) {
+    try {
+      if (isSqlite) {
+        const cols = await prisma.$queryRawUnsafe<Array<{ name: string }>>(`PRAGMA table_info("${table}")`);
+        if (cols.length > 0 && !cols.some(c => c.name === column)) {
+          await prisma.$executeRawUnsafe(`ALTER TABLE "${table}" ADD COLUMN "${column}" ${sqliteType}`);
+          console.log(`[Schema Upgrade] Added ${table}.${column}`);
+        }
+      } else {
+        await prisma.$executeRawUnsafe(`ALTER TABLE "${table}" ADD COLUMN IF NOT EXISTS "${column}" ${pgType}`);
       }
-    } else {
-      await prisma.$executeRawUnsafe(`ALTER TABLE "Product" ADD COLUMN IF NOT EXISTS "discountPercent" DOUBLE PRECISION NOT NULL DEFAULT 0`);
+    } catch (err) {
+      console.error(`[Schema Upgrade] ${table}.${column} check failed:`, err);
     }
-  } catch (err) {
-    console.error('[Schema Upgrade] Product.discountPercent check failed:', err);
+  }
+  for (const [name, table, column] of indexes) {
+    try {
+      await prisma.$executeRawUnsafe(`CREATE INDEX IF NOT EXISTS "${name}" ON "${table}"("${column}")`);
+    } catch (err) {
+      console.error(`[Schema Upgrade] index ${name} failed:`, err);
+    }
   }
 }
 
