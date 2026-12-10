@@ -1,5 +1,5 @@
-import React from 'react';
-import { CreditCard, Printer, RotateCcw, UserRound } from 'lucide-react';
+import React, { useMemo } from 'react';
+import { CreditCard, Printer, RotateCcw, UserRound, Users } from 'lucide-react';
 import { printReport, fmtDate } from '../utils/reportPrint';
 import { RepDetailReport } from '../types';
 import { useCurrency } from '../context/CurrencyContext';
@@ -26,6 +26,70 @@ export const RepCreditReturnsPanel: React.FC<RepCreditReturnsPanelProps> = ({
 }) => {
   const { formatMoney } = useCurrency();
   const showDetail = !!selectedRepId && !!detail && detail.rep.id === selectedRepId;
+
+  // One row per customer: their credit bills from this rep in the period, totalled
+  const customerSummary = useMemo(() => {
+    if (!detail) return [];
+    const map = new Map<string, {
+      key: string; name: string; code: string; phone: string;
+      bills: number; billed: number; paid: number; due: number; oldest: string; latest: string;
+    }>();
+    for (const b of detail.creditBills) {
+      const key = `${b.customerCode || ''}|${b.customerName}`;
+      const row = map.get(key) || {
+        key, name: b.customerName, code: b.customerCode || '', phone: b.customerPhone || '',
+        bills: 0, billed: 0, paid: 0, due: 0, oldest: b.createdAt, latest: b.createdAt
+      };
+      row.bills += 1;
+      row.billed += b.netTotal || 0;
+      row.paid += b.paidAmount || 0;
+      row.due += b.balance || 0;
+      if (!row.phone && b.customerPhone) row.phone = b.customerPhone;
+      if (new Date(b.createdAt) < new Date(row.oldest)) row.oldest = b.createdAt;
+      if (new Date(b.createdAt) > new Date(row.latest)) row.latest = b.createdAt;
+      map.set(key, row);
+    }
+    return Array.from(map.values()).sort((a, b) => b.due - a.due);
+  }, [detail]);
+
+  const handlePrintCustomers = () => {
+    if (!detail) return;
+    const m = (v?: number | null) => formatMoney(v || 0);
+    const t = detail.creditTotals;
+    printReport({
+      title: `Credited Customers — ${detail.rep.fullName}`,
+      subtitle: `Period: ${periodLabel}`,
+      jobName: `Credited Customers - ${detail.rep.fullName} - ${periodLabel}`,
+      orientation: 'portrait',
+      summary: [
+        { label: 'Sales Rep', value: detail.rep.fullName },
+        { label: 'Customers', value: customerSummary.length },
+        { label: 'Credit Bills', value: t.bills },
+        { label: 'Billed', value: m(t.billed) },
+        { label: 'Paid', value: m(t.paid) },
+        { label: 'Outstanding', value: m(t.balance) }
+      ],
+      tables: [{
+        title: 'Customer-wise credit summary',
+        columns: [
+          { label: '#' }, { label: 'Customer' }, { label: 'Phone' }, { label: 'Bills', align: 'right' },
+          { label: 'Bill Dates' }, { label: 'Billed', align: 'right' }, { label: 'Paid', align: 'right' }, { label: 'Due', align: 'right' }
+        ],
+        rows: customerSummary.map((c, i) => [
+          String(i + 1),
+          `${c.name}${c.code ? ` (${c.code})` : ''}`,
+          c.phone || '-',
+          String(c.bills),
+          c.oldest === c.latest ? fmtDate(c.oldest) : `${fmtDate(c.oldest)} – ${fmtDate(c.latest)}`,
+          m(c.billed),
+          m(c.paid),
+          m(c.due)
+        ]),
+        footer: ['', 'Total', '', String(t.bills), '', m(t.billed), m(t.paid), m(t.balance)],
+        emptyText: 'No credit customers in this period'
+      }]
+    });
+  };
 
   // Clean A4 document of this rep's credit bills, item by item
   const handlePrintCredit = () => {
@@ -117,6 +181,73 @@ export const RepCreditReturnsPanel: React.FC<RepCreditReturnsPanelProps> = ({
               <div className="text-lg font-bold text-slate-900">-{formatMoney(detail!.returnTotals.value)}</div>
             </div>
           </div>
+
+          {/* Credited customers (one row per customer) */}
+          <section>
+            <div className="flex items-center justify-between gap-2 mb-2.5">
+              <h4 className="text-xs font-bold text-slate-800 uppercase tracking-wider flex items-center gap-1.5">
+                <Users className="w-3.5 h-3.5 text-slate-500" />
+                Credited Customers ({customerSummary.length})
+              </h4>
+              {customerSummary.length > 0 && (
+                <button
+                  type="button"
+                  onClick={handlePrintCustomers}
+                  className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold shadow-2xs transition cursor-pointer"
+                >
+                  <Printer className="w-3.5 h-3.5" />
+                  Print
+                </button>
+              )}
+            </div>
+            {customerSummary.length === 0 ? (
+              <p className="text-xs text-slate-400 font-medium py-3">No customers on credit in this period.</p>
+            ) : (
+              <div className="border border-slate-200 rounded-xl overflow-x-auto">
+                <table className="w-full text-xs">
+                  <thead>
+                    <tr className="text-[10px] uppercase tracking-wider text-slate-400 bg-slate-50 border-b border-slate-100">
+                      <th className="text-left font-bold py-2 px-3.5">Customer</th>
+                      <th className="text-left font-bold py-2 px-3.5">Phone</th>
+                      <th className="text-right font-bold py-2 px-3.5">Bills</th>
+                      <th className="text-left font-bold py-2 px-3.5">Bill Dates</th>
+                      <th className="text-right font-bold py-2 px-3.5">Billed</th>
+                      <th className="text-right font-bold py-2 px-3.5">Paid</th>
+                      <th className="text-right font-bold py-2 px-3.5">Due</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {customerSummary.map((c) => (
+                      <tr key={c.key} className="border-b border-slate-50 last:border-0">
+                        <td className="py-1.5 px-3.5 text-slate-800 font-semibold">
+                          {c.name}
+                          {c.code && <span className="text-slate-400 font-normal"> ({c.code})</span>}
+                        </td>
+                        <td className="py-1.5 px-3.5 text-slate-600 whitespace-nowrap">{c.phone || '-'}</td>
+                        <td className="py-1.5 px-3.5 text-right text-slate-700">{c.bills}</td>
+                        <td className="py-1.5 px-3.5 text-slate-500 whitespace-nowrap">
+                          {c.oldest === c.latest ? fmtDay(c.oldest) : `${fmtDay(c.oldest)} – ${fmtDay(c.latest)}`}
+                        </td>
+                        <td className="py-1.5 px-3.5 text-right text-slate-700">{formatMoney(c.billed)}</td>
+                        <td className="py-1.5 px-3.5 text-right text-slate-700">{formatMoney(c.paid)}</td>
+                        <td className="py-1.5 px-3.5 text-right font-bold text-slate-900">{formatMoney(c.due)}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                  <tfoot>
+                    <tr className="bg-slate-50 border-t border-slate-200 font-bold">
+                      <td className="py-2 px-3.5 text-slate-800" colSpan={2}>Total</td>
+                      <td className="py-2 px-3.5 text-right text-slate-800">{detail!.creditTotals.bills}</td>
+                      <td />
+                      <td className="py-2 px-3.5 text-right text-slate-800">{formatMoney(detail!.creditTotals.billed)}</td>
+                      <td className="py-2 px-3.5 text-right text-slate-800">{formatMoney(detail!.creditTotals.paid)}</td>
+                      <td className="py-2 px-3.5 text-right text-slate-900">{formatMoney(detail!.creditTotals.balance)}</td>
+                    </tr>
+                  </tfoot>
+                </table>
+              </div>
+            )}
+          </section>
 
           {/* 1. Items sold on credit */}
           <section>

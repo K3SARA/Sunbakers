@@ -1,7 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import L from 'leaflet';
 import 'leaflet/dist/leaflet.css';
-import { MapPin, RefreshCw, Truck, Navigation, Clock, ExternalLink, AlertCircle } from 'lucide-react';
+import { MapPin, RefreshCw, Truck, Navigation, Clock, ExternalLink, AlertCircle, Maximize2 } from 'lucide-react';
 import { LocationService, RepLiveLocation } from '../services/api';
 import { OfflineCache } from '../services/offlineSync';
 import { useLiveRefresh } from '../hooks/useLiveRefresh';
@@ -29,6 +29,8 @@ export const LiveMap: React.FC<LiveMapProps> = ({ isActive }) => {
   const mapContainerRef = useRef<HTMLDivElement | null>(null);
   const mapInstanceRef = useRef<L.Map | null>(null);
   const markersLayerRef = useRef<L.LayerGroup | null>(null);
+  const markersRef = useRef<Map<string, { marker: L.Marker; iconKey: string }>>(new Map());
+  const hasAutoFittedRef = useRef(false);
 
   const loadLocations = async () => {
     try {
@@ -58,7 +60,8 @@ export const LiveMap: React.FC<LiveMapProps> = ({ isActive }) => {
     loadLocations();
   }, []);
 
-  useLiveRefresh(loadLocations, { isActive });
+  // Focus / data-change refresh only; the 10-second poll below handles timing
+  useLiveRefresh(loadLocations, { isActive, pollInterval: 0 });
 
   // Auto-poll every 10 seconds when Live Map tab is active
   useEffect(() => {
@@ -91,6 +94,8 @@ export const LiveMap: React.FC<LiveMapProps> = ({ isActive }) => {
       map.remove();
       mapInstanceRef.current = null;
       markersLayerRef.current = null;
+      markersRef.current.clear();
+      hasAutoFittedRef.current = false;
     };
   }, []);
 
@@ -103,41 +108,44 @@ export const LiveMap: React.FC<LiveMapProps> = ({ isActive }) => {
     }
   }, [isActive]);
 
-  // Update markers whenever reps data changes
+  // Markers are kept and updated in place, so open popups stay open and the
+  // view never changes on its own. The map is fitted to the reps only once
+  // (first data), after that only when the user presses "Show All" or picks a rep.
+
+  const repCoords = (list: RepLiveLocation[]) =>
+    list
+      .filter((r) => r.lastLatitude != null && r.lastLongitude != null)
+      .map((r) => [r.lastLatitude as number, r.lastLongitude as number] as [number, number]);
+
+  const fitAllReps = () => {
+    const map = mapInstanceRef.current;
+    const coords = repCoords(reps);
+    if (!map || coords.length === 0) return;
+    setSelectedRepId(null);
+    if (coords.length === 1) map.setView(coords[0], 14, { animate: true });
+    else map.fitBounds(coords, { padding: [40, 40], maxZoom: 15, animate: true });
+  };
+
   useEffect(() => {
     const map = mapInstanceRef.current;
     const layer = markersLayerRef.current;
     if (!map || !layer) return;
 
-    layer.clearLayers();
-    const validCoords: [number, number][] = [];
+    const seen = new Set<string>();
 
     reps.forEach((rep) => {
       if (rep.lastLatitude == null || rep.lastLongitude == null) return;
       const latLng: [number, number] = [rep.lastLatitude, rep.lastLongitude];
-      validCoords.push(latLng);
+      seen.add(rep.id);
 
       const isRecent = rep.lastLocationAt
         ? Date.now() - new Date(rep.lastLocationAt).getTime() < 5 * 60 * 1000
         : false;
-
-      const markerIcon = L.divIcon({
-        className: 'custom-rep-pin',
-        html: `
-          <div style="display:flex;flex-direction:column;align-items:center;transform:translate(-50%,-100%);">
-            <div style="background:${isRecent ? '#059669' : '#64748b'};color:#fff;padding:4px 8px;border-radius:999px;font-size:11px;font-weight:700;white-space:nowrap;box-shadow:0 4px 12px rgba(0,0,0,0.22);border:2px solid #fff;">
-              ${rep.lorry?.vehicleNumber || rep.fullName}
-            </div>
-            <div style="width:10px;height:10px;background:${isRecent ? '#059669' : '#64748b'};border:2px solid #fff;border-radius:999px;margin-top:2px;box-shadow:0 2px 6px rgba(0,0,0,0.3);"></div>
-          </div>
-        `,
-        iconSize: [0, 0],
-        iconAnchor: [0, 0]
-      });
+      const label = rep.lorry?.vehicleNumber || rep.fullName;
+      const iconKey = `${label}|${isRecent}`;
 
       const speedKmh = rep.lastSpeed != null ? `${Math.round(rep.lastSpeed * 3.6)} km/h` : '0 km/h';
-      const marker = L.marker(latLng, { icon: markerIcon });
-      marker.bindPopup(`
+      const popupHtml = `
         <div style="font-family:system-ui,sans-serif;min-width:170px;">
           <div style="font-weight:700;font-size:13px;color:#0f172a;">${rep.fullName}</div>
           <div style="font-size:11px;color:#475569;margin-top:2px;">
@@ -148,23 +156,60 @@ export const LiveMap: React.FC<LiveMapProps> = ({ isActive }) => {
             Speed: <b>${speedKmh}</b> &bull; Updated <b>${formatTimeAgo(rep.lastLocationAt)}</b>
           </div>
         </div>
-      `);
-      marker.addTo(layer);
+      `;
+
+      const makeIcon = () =>
+        L.divIcon({
+          className: 'custom-rep-pin',
+          html: `
+            <div style="display:flex;flex-direction:column;align-items:center;transform:translate(-50%,-100%);">
+              <div style="background:${isRecent ? '#059669' : '#64748b'};color:#fff;padding:4px 8px;border-radius:999px;font-size:11px;font-weight:700;white-space:nowrap;box-shadow:0 4px 12px rgba(0,0,0,0.22);border:2px solid #fff;">
+                ${label}
+              </div>
+              <div style="width:10px;height:10px;background:${isRecent ? '#059669' : '#64748b'};border:2px solid #fff;border-radius:999px;margin-top:2px;box-shadow:0 2px 6px rgba(0,0,0,0.3);"></div>
+            </div>
+          `,
+          iconSize: [0, 0],
+          iconAnchor: [0, 0]
+        });
+
+      const existing = markersRef.current.get(rep.id);
+      if (existing) {
+        existing.marker.setLatLng(latLng);
+        if (existing.iconKey !== iconKey) {
+          existing.marker.setIcon(makeIcon());
+          existing.iconKey = iconKey;
+        }
+        existing.marker.setPopupContent(popupHtml);
+      } else {
+        const marker = L.marker(latLng, { icon: makeIcon() }).bindPopup(popupHtml);
+        marker.addTo(layer);
+        markersRef.current.set(rep.id, { marker, iconKey });
+      }
     });
 
-    if (validCoords.length > 0 && !selectedRepId) {
-      if (validCoords.length === 1) {
-        map.setView(validCoords[0], 14);
-      } else {
-        map.fitBounds(validCoords, { padding: [40, 40], maxZoom: 15 });
+    // Remove reps that are no longer on the list
+    for (const [id, entry] of markersRef.current) {
+      if (!seen.has(id)) {
+        layer.removeLayer(entry.marker);
+        markersRef.current.delete(id);
       }
     }
-  }, [reps, selectedRepId]);
+
+    // Fit the view to the reps only the first time we have locations
+    if (!hasAutoFittedRef.current && seen.size > 0) {
+      hasAutoFittedRef.current = true;
+      const coords = repCoords(reps);
+      if (coords.length === 1) map.setView(coords[0], 14);
+      else map.fitBounds(coords, { padding: [40, 40], maxZoom: 15 });
+    }
+  }, [reps]);
 
   const handleFocusRep = (rep: RepLiveLocation) => {
     setSelectedRepId(rep.id);
     if (rep.lastLatitude != null && rep.lastLongitude != null && mapInstanceRef.current) {
       mapInstanceRef.current.setView([rep.lastLatitude, rep.lastLongitude], 16, { animate: true });
+      markersRef.current.get(rep.id)?.marker.openPopup();
     }
   };
 
@@ -188,6 +233,15 @@ export const LiveMap: React.FC<LiveMapProps> = ({ isActive }) => {
           <span className="px-3 py-1.5 rounded-xl text-xs font-bold bg-emerald-50 text-emerald-700 border border-emerald-200/80">
             {onlineRepsCount} Live Now
           </span>
+          <button
+            type="button"
+            onClick={fitAllReps}
+            className="px-3.5 py-2 rounded-xl bg-white border border-slate-200 hover:bg-slate-50 text-xs font-bold text-slate-700 flex items-center gap-1.5 shadow-2xs transition cursor-pointer"
+            title="Zoom the map to show every rep"
+          >
+            <Maximize2 className="w-3.5 h-3.5" />
+            <span>Show All</span>
+          </button>
           <button
             type="button"
             onClick={loadLocations}
