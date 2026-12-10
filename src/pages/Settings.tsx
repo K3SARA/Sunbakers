@@ -26,6 +26,7 @@ import { LorryService, RouteService, SettingsService, BackupService, AuthService
 import { Lorry, Route, SystemSettings, User } from '../types';
 import { useCurrency, CURRENCIES, CurrencyCode } from '../context/CurrencyContext';
 import { useLiveRefresh } from '../hooks/useLiveRefresh';
+import { ReceiptPrintSettingsSection } from '../components/ReceiptPrintSettingsPanel';
 
 interface SettingsProps {
   isActive?: boolean;
@@ -941,6 +942,9 @@ export const Settings: React.FC<SettingsProps> = ({ isActive }) => {
           </div>
         </div>
       </form>
+
+      {/* SECTION: RECEIPT PRINT SETTINGS (saved on this device) */}
+      <ReceiptPrintSettingsSection />
 
       {/* SECTION: CLOUD BACKUP & OFFLINE DATA MIGRATION BRIDGE */}
       <div className="bg-white border border-slate-200/80 rounded-3xl p-5 sm:p-7 shadow-2xs space-y-5">

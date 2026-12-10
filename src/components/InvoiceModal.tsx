@@ -7,8 +7,10 @@ import {
   Check,
   Loader2,
   Smartphone,
-  Pencil
+  Pencil,
+  SlidersHorizontal
 } from 'lucide-react';
+import { ReceiptPrintSettingsModal } from './ReceiptPrintSettingsPanel';
 import { Order, SystemSettings } from '../types';
 import sunbakersLogo from '../assets/sunbakers-logo.png';
 import { useCurrency } from '../context/CurrencyContext';
@@ -67,6 +69,7 @@ export const InvoiceModal: React.FC<InvoiceModalProps> = ({
   const [format, setFormat] = useState<'80mm' | 'a4'>(defaultFormat);
   const [btStatus, setBtStatus] = useState<string | null>(null);
   const [btLoading, setBtLoading] = useState<boolean>(false);
+  const [showPrintSettings, setShowPrintSettings] = useState<boolean>(false);
   const [btSuccess, setBtSuccess] = useState<boolean>(false);
 
   useEffect(() => {
@@ -176,6 +179,18 @@ export const InvoiceModal: React.FC<InvoiceModalProps> = ({
                 <Pencil className="w-3.5 h-3.5 text-blue-600" />
                 <span className="hidden sm:inline">Edit Bill</span>
               </button>
+            )}
+
+            {format === '80mm' && (
+            <button
+              type="button"
+              onClick={() => setShowPrintSettings(true)}
+              className="px-2.5 sm:px-3 py-1.5 bg-white border border-slate-200 hover:bg-slate-100 text-slate-800 rounded-xl text-xs font-bold flex items-center gap-1.5 shadow-2xs transition cursor-pointer"
+              title="Receipt print settings (text size, width, position)"
+            >
+              <SlidersHorizontal className="w-3.5 h-3.5" />
+              <span className="hidden sm:inline">Print Settings</span>
+            </button>
             )}
 
             {/* Direct Bluetooth Print button */}
@@ -732,6 +747,7 @@ export const InvoiceModal: React.FC<InvoiceModalProps> = ({
           )}
         </div>
       </div>
+      {showPrintSettings && <ReceiptPrintSettingsModal onClose={() => setShowPrintSettings(false)} />}
     </div>
   );
 };

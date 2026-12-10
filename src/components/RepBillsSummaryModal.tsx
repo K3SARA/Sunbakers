@@ -6,8 +6,10 @@ import {
   Receipt,
   Check,
   Loader2,
-  Filter
+  Filter,
+  SlidersHorizontal
 } from 'lucide-react';
+import { ReceiptPrintSettingsModal } from './ReceiptPrintSettingsPanel';
 import { Order, Lorry, User, SystemSettings, Expense } from '../types';
 import sunbakersLogo from '../assets/sunbakers-logo.png';
 import { useCurrency } from '../context/CurrencyContext';
@@ -56,6 +58,7 @@ export const RepBillsSummaryModal: React.FC<RepBillsSummaryModalProps> = ({
   // Bluetooth printing state
   const [btStatus, setBtStatus] = useState<string | null>(null);
   const [btLoading, setBtLoading] = useState<boolean>(false);
+  const [showPrintSettings, setShowPrintSettings] = useState<boolean>(false);
   const [btSuccess, setBtSuccess] = useState<boolean>(false);
 
   useEffect(() => {
@@ -235,6 +238,16 @@ export const RepBillsSummaryModal: React.FC<RepBillsSummaryModalProps> = ({
           </div>
 
           <div className="flex items-center gap-1.5">
+            <button
+              type="button"
+              onClick={() => setShowPrintSettings(true)}
+              className="px-2.5 py-1.5 rounded-xl bg-white border border-slate-200 hover:bg-slate-100 text-slate-800 font-bold text-xs flex items-center gap-1 transition shadow-2xs cursor-pointer"
+              title="Receipt print settings (text size, width, position)"
+            >
+              <SlidersHorizontal className="w-3.5 h-3.5" />
+              <span className="hidden sm:inline">Print Settings</span>
+            </button>
+
             {/* Quick 80mm Print Actions */}
             <button
               type="button"
@@ -655,6 +668,7 @@ export const RepBillsSummaryModal: React.FC<RepBillsSummaryModalProps> = ({
           </div>
         </div>
       </div>
+      {showPrintSettings && <ReceiptPrintSettingsModal onClose={() => setShowPrintSettings(false)} />}
     </div>
   );
 };

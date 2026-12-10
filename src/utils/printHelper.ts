@@ -1,3 +1,4 @@
+import { loadReceiptPrintSettings, receiptLayoutCss } from './receiptPrintSettings';
 import { isNativeAndroid, ThermalPrinter } from '../services/nativePrinter';
 
 /** Find the CSS text of a linked stylesheet (from the already-loaded sheet, or by fetching it). */
@@ -129,7 +130,7 @@ export function printReceiptElement(
              background-color: #ffffff !important;
            }
            body {
-             padding: 0 1.5mm !important; /* Gentle 1.5mm physical margin from roll edges */
+             padding: 0 !important; /* Margins come from the receipt print settings (.rp-outer) */
              font-family: 'Courier New', Courier, monospace, 'Lucida Console', -apple-system, sans-serif !important;
              font-size: 13.5px !important;
              font-weight: 700 !important;
@@ -175,7 +176,8 @@ export function printReceiptElement(
            }
            .print\\:hidden {
              display: none !important;
-           }`
+           }
+           ${receiptLayoutCss(loadReceiptPrintSettings())}`
         : `@page {
              size: A4 portrait;
              margin: 8mm;
@@ -223,7 +225,9 @@ export function printReceiptElement(
           </style>
         </head>
         <body>
-          ${element.innerHTML}
+          ${format === '80mm'
+            ? `<div class="rp-outer"><div class="rp-inner">${element.innerHTML}</div></div>`
+            : element.innerHTML}
         </body>
       </html>
     `);
