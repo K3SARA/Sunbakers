@@ -314,9 +314,14 @@ export const Settings: React.FC<SettingsProps> = ({ isActive }) => {
     }
   };
 
+  // First load shows the loading screen and fills the company settings form.
+  // Background refreshes (focus, other changes) update lists silently, keep the
+  // scroll position, and never overwrite the form while it is being edited.
+  const hasLoadedRef = React.useRef(false);
   const loadData = async () => {
+    const isFirstLoad = !hasLoadedRef.current;
     try {
-      setLoading(true);
+      if (isFirstLoad) setLoading(true);
       const [lorryData, routeData, settingsData, userData] = await Promise.all([
         LorryService.getAll(),
         RouteService.getAll(),
@@ -327,21 +332,23 @@ export const Settings: React.FC<SettingsProps> = ({ isActive }) => {
       setLorries(lorryData);
       setRoutes(routeData);
       setUsers(userData);
-      if (settingsData) {
+      if (settingsData && isFirstLoad) {
         setSettings(settingsData);
         if (settingsData.defaultCurrency && CURRENCIES[settingsData.defaultCurrency as CurrencyCode]) {
           setCurrency(settingsData.defaultCurrency as CurrencyCode);
         }
       }
+      hasLoadedRef.current = true;
     } catch (err: any) {
       console.error('Failed to load settings data', err);
-      setSaveError('Failed to load settings. Ensure backend is running.');
+      if (isFirstLoad) setSaveError('Failed to load settings. Ensure backend is running.');
     } finally {
-      setLoading(false);
+      if (isFirstLoad) setLoading(false);
     }
   };
 
-  useLiveRefresh(loadData, { isActive });
+  // No timed polling here: this page is a form, and it refreshes on focus and after changes
+  useLiveRefresh(loadData, { isActive, pollInterval: 0 });
 
   useEffect(() => {
     loadData();
