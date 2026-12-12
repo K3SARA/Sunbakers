@@ -17,13 +17,16 @@ import {
   X,
   Phone,
   ChevronRight,
-  Loader2
+  Loader2,
+  Eye
 } from 'lucide-react';
-import { ReportService, CustomerService, SettingsService } from '../services/api';
+import { ReportService, CustomerService, SettingsService, OrderService } from '../services/api';
 import { printReceiptElement } from '../utils/printHelper';
 import { printReport, PrintReport, fmtDate, fmtPct } from '../utils/reportPrint';
 import { RouteRankingChart } from '../components/RouteRankingChart';
 import { RepCreditReturnsPanel } from '../components/RepCreditReturnsPanel';
+import { RouteCustomerOutstandingPanel } from '../components/RouteCustomerOutstandingPanel';
+import { LoadingDetailModal } from '../components/LoadingDetailModal';
 import { Order, StockMovement, Customer, LorryPerformanceReport, RepPerformanceReport, RepDetailReport, VehicleReturnsReport, SystemSettings } from '../types';
 import { useCurrency } from '../context/CurrencyContext';
 import { DateRangeFilter, DatePreset } from '../components/DateRangeFilter';
@@ -65,6 +68,17 @@ export const Reports: React.FC<ReportsProps> = ({ isActive, onViewInvoice, onEdi
   const [selectedVehicleFilter, setSelectedVehicleFilter] = useState<string>('ALL');
   const [returnTypeFilter, setReturnTypeFilter] = useState<'ALL' | 'DAMAGE' | 'RESALE'>('ALL');
   const [returnSearch, setReturnSearch] = useState<string>('');
+
+  // Settlement log: loading sheet opened in the detail popup
+  const [viewLoadingId, setViewLoadingId] = useState<string | null>(null);
+  const openBillFromLoading = async (orderId: string) => {
+    if (!onViewInvoice) return;
+    try {
+      onViewInvoice(await OrderService.getById(orderId));
+    } catch {
+      alert('Could not open this bill.');
+    }
+  };
 
   // Route tile drill-down: customers on the route with outstanding balances
   const [outstandingRoute, setOutstandingRoute] = useState<any | null>(null);
@@ -913,12 +927,13 @@ export const Reports: React.FC<ReportsProps> = ({ isActive, onViewInvoice, onEdi
                         <th className="py-3 px-3.5 text-right text-emerald-700">Cash Sales</th>
                         <th className="py-3 px-3.5 text-right text-amber-700">Credit Sale</th>
                         <th className="py-3 px-3.5 text-center">Status</th>
+                        <th className="py-3 px-3.5 text-center print:hidden">Action</th>
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-slate-100 font-medium text-slate-700">
                       {lorryLoadings.length === 0 ? (
                         <tr>
-                          <td colSpan={12} className="p-8 text-center text-slate-400">
+                          <td colSpan={13} className="p-8 text-center text-slate-400">
                             No lorry loadings recorded for {getPresetLabel().toLowerCase()}.
                           </td>
                         </tr>
@@ -964,6 +979,17 @@ export const Reports: React.FC<ReportsProps> = ({ isActive, onViewInvoice, onEdi
                                   {load.status}
                                 </span>
                               </td>
+                              <td className="py-3 px-3.5 text-center print:hidden">
+                                <button
+                                  type="button"
+                                  onClick={() => setViewLoadingId(load.id)}
+                                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-blue-200 bg-blue-50 text-blue-700 hover:bg-blue-100 text-[11px] font-bold transition cursor-pointer"
+                                  title="View loading details and print"
+                                >
+                                  <Eye className="w-3.5 h-3.5" />
+                                  View
+                                </button>
+                              </td>
                             </tr>
                           );
                         })
@@ -982,6 +1008,7 @@ export const Reports: React.FC<ReportsProps> = ({ isActive, onViewInvoice, onEdi
                         <td className="py-3.5 px-3.5 text-right font-mono text-emerald-700 bg-emerald-100/40">{formatMoney(summary.totalCashSales)}</td>
                         <td className="py-3.5 px-3.5 text-right font-mono text-amber-700 bg-amber-100/40">{formatMoney(summary.totalCreditSale)}</td>
                         <td className="py-3.5 px-3.5 text-center font-mono text-[11px] text-slate-700">{cashRatio}% Cash</td>
+                        <td className="print:hidden" />
                       </tr>
                     </tfoot>
                   </table>
@@ -1779,6 +1806,9 @@ export const Reports: React.FC<ReportsProps> = ({ isActive, onViewInvoice, onEdi
                 />
               </div>
 
+              {/* Every route's customers with outstanding balances: ageing + A4 report */}
+              <RouteCustomerOutstandingPanel />
+
               {/* Route Summary Cards */}
               <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
                 {routeSummaries.map((route) => {
@@ -2188,6 +2218,14 @@ export const Reports: React.FC<ReportsProps> = ({ isActive, onViewInvoice, onEdi
           </div>
         )}
       </div>
+      )}
+
+      {viewLoadingId && (
+        <LoadingDetailModal
+          loadingId={viewLoadingId}
+          onClose={() => setViewLoadingId(null)}
+          onViewBill={onViewInvoice ? openBillFromLoading : undefined}
+        />
       )}
 
       {/* Route Outstanding Customers Drill-down */}

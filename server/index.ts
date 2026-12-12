@@ -5781,6 +5781,176 @@ app.get('/api/reports/lorry-performance', async (req: Request, res: Response) =>
   }
 });
 
+// One loading sheet in full: items, the bills / returns / collections made on that trip, expenses.
+// The trip runs from the loading's date until the same lorry's next loading (or now).
+app.get('/api/reports/loadings/:id', async (req: Request, res: Response) => {
+  try {
+    const loading = await prisma.lorryLoading.findUnique({
+      where: { id: req.params.id },
+      include: {
+        lorry: { include: { route: true } },
+        items: { include: { product: { select: { name: true, sku: true, unit: true, unitPrice: true } } } },
+        expenses: { orderBy: { date: 'asc' } }
+      }
+    });
+    if (!loading) return res.status(404).json({ error: 'Loading not found.' });
+
+    const next = await prisma.lorryLoading.findFirst({
+      where: { lorryId: loading.lorryId, date: { gt: loading.date } },
+      orderBy: { date: 'asc' },
+      select: { date: true }
+    });
+    const window = { gte: loading.date, ...(next ? { lt: next.date } : {}) };
+
+    const [orders, returns, collections, reps] = await Promise.all([
+      prisma.order.findMany({
+        where: { lorryId: loading.lorryId, status: { not: 'CANCELLED' }, createdAt: window },
+        select: {
+          id: true, orderNumber: true, paperBillNumber: true, createdAt: true, repId: true,
+          netTotal: true, cashReceived: true, paidAmount: true, balanceAmount: true, returnAmount: true,
+          discountAmount: true, paymentMethod: true, paymentStatus: true,
+          customer: { select: { name: true, code: true } },
+          _count: { select: { items: true } }
+        },
+        orderBy: { createdAt: 'asc' }
+      }),
+      prisma.orderReturn.findMany({
+        where: { order: { lorryId: loading.lorryId, status: { not: 'CANCELLED' }, createdAt: window } },
+        include: {
+          product: { select: { name: true, sku: true, unit: true } },
+          order: { select: { orderNumber: true, paperBillNumber: true, customer: { select: { name: true } } } }
+        },
+        orderBy: { createdAt: 'asc' }
+      }),
+      prisma.customerPayment.findMany({
+        where: { lorryId: loading.lorryId, createdAt: window },
+        include: { customer: { select: { name: true, code: true } } },
+        orderBy: { createdAt: 'asc' }
+      }),
+      prisma.user.findMany({ where: { role: 'REP' }, select: { id: true, fullName: true } })
+    ]);
+    const repName = new Map(reps.map(r => [r.id, r.fullName]));
+
+    const items = loading.items
+      .map(it => {
+        const loaded = it.loadedQty + (it.transferredInQty || 0) - (it.transferredOutQty || 0);
+        const loadedFree = (it.loadedFreeQty || 0) + (it.transferredInFreeQty || 0) - (it.transferredOutFreeQty || 0);
+        const onLorry = loaded + loadedFree - it.soldQty - (it.freeQty || 0) - (it.returnedQty || 0) - (it.returnedFreeQty || 0);
+        return {
+          productName: it.product?.name || 'Item',
+          sku: it.product?.sku || '',
+          unit: it.product?.unit || '',
+          unitPrice: it.product?.unitPrice || 0,
+          loadedQty: it.loadedQty,
+          loadedFreeQty: it.loadedFreeQty || 0,
+          transferInQty: (it.transferredInQty || 0) + (it.transferredInFreeQty || 0),
+          transferOutQty: (it.transferredOutQty || 0) + (it.transferredOutFreeQty || 0),
+          soldQty: it.soldQty,
+          freeQty: it.freeQty || 0,
+          returnedQty: (it.returnedQty || 0) + (it.returnedFreeQty || 0),
+          discrepancyQty: it.discrepancyQty || 0,
+          onLorry: loading.status === 'SETTLED' ? 0 : Math.max(0, onLorry),
+          loadedValue: loaded * (it.product?.unitPrice || 0)
+        };
+      })
+      .sort((a, b) => a.productName.localeCompare(b.productName));
+
+    const bills = orders.map(o => {
+      const cash = Math.min(o.netTotal || 0, o.cashReceived || 0);
+      const balance = o.balanceAmount > 0 ? o.balanceAmount : Math.max(0, (o.netTotal || 0) - Math.max(o.paidAmount || 0, o.cashReceived || 0));
+      return {
+        id: o.id,
+        billNumber: o.paperBillNumber || o.orderNumber,
+        createdAt: o.createdAt,
+        customerName: o.customer?.name || 'Walk-in',
+        customerCode: o.customer?.code || '',
+        repName: o.repId ? repName.get(o.repId) || '' : '',
+        itemsCount: o._count.items,
+        discount: o.discountAmount || 0,
+        returnAmount: o.returnAmount || 0,
+        netTotal: o.netTotal || 0,
+        cash,
+        credit: Math.max(0, (o.netTotal || 0) - cash),
+        balance,
+        paymentStatus: o.paymentStatus
+      };
+    });
+
+    const billsTotal = bills.reduce((s, b) => s + b.netTotal, 0);
+    const billsCash = bills.reduce((s, b) => s + b.cash, 0);
+    const totals = {
+      bills: bills.length,
+      totalSales: Math.max(loading.totalSalesAmount || 0, billsTotal),
+      cashSales: loading.cashCollected > 0 ? loading.cashCollected : billsCash,
+      creditSales: 0,
+      returnsValue: returns.reduce((s, r) => s + (r.total || 0), 0),
+      collections: collections.reduce((s, c) => s + (c.amount || 0), 0),
+      expenses: loading.expenses.reduce((s, e) => s + (e.amount || 0), 0),
+      loadedValue: items.reduce((s, i) => s + i.loadedValue, 0)
+    };
+    totals.creditSales = loading.creditGiven > 0 ? loading.creditGiven : Math.max(0, totals.totalSales - totals.cashSales);
+
+    res.json({
+      id: loading.id,
+      loadingNumber: loading.loadingNumber,
+      date: loading.date,
+      settledAt: loading.settledAt,
+      status: loading.status,
+      notes: loading.notes,
+      lorry: {
+        vehicleNumber: loading.lorry?.vehicleNumber || '',
+        driverName: loading.lorry?.driverName || '',
+        routeName: loading.lorry?.route?.name || '',
+        routeCode: loading.lorry?.route?.code || ''
+      },
+      tripEnd: next?.date || null,
+      quantities: {
+        loaded: loading.totalLoadedItems,
+        sold: loading.totalSoldItems,
+        free: loading.totalFreeItems,
+        returned: loading.totalReturnedItems
+      },
+      totals,
+      items,
+      bills,
+      returns: returns.map(r => ({
+        id: r.id,
+        createdAt: r.createdAt,
+        productName: r.product?.name || 'Item',
+        sku: r.product?.sku || '',
+        unit: r.product?.unit || '',
+        quantity: r.quantity,
+        unitPrice: r.unitPrice,
+        total: r.total,
+        returnType: r.returnType,
+        reason: r.reason || '',
+        billNumber: r.order?.paperBillNumber || r.order?.orderNumber || '',
+        customerName: r.order?.customer?.name || ''
+      })),
+      collections: collections.map(c => ({
+        id: c.id,
+        receiptNumber: c.receiptNumber,
+        createdAt: c.createdAt,
+        customerName: c.customer?.name || '',
+        customerCode: c.customer?.code || '',
+        amount: c.amount,
+        paymentMethod: c.paymentMethod,
+        chequeNumber: c.chequeNumber || ''
+      })),
+      expenses: loading.expenses.map(e => ({
+        id: e.id,
+        date: e.date,
+        category: e.category,
+        title: e.title,
+        amount: e.amount,
+        paidTo: e.paidTo || ''
+      }))
+    });
+  } catch (error: any) {
+    res.status(500).json({ error: error.message });
+  }
+});
+
 // Vehicle-wise Returns & Damages Report (Minimal, Clean & Clear)
 app.get('/api/reports/vehicle-returns', async (req: Request, res: Response) => {
   try {
@@ -6406,6 +6576,160 @@ app.get('/api/reports/route-sales', async (req: Request, res: Response) => {
     });
 
     res.json(routeSummaries);
+  } catch (error: any) {
+    res.status(500).json({ error: error.message });
+  }
+});
+
+// Every customer who owes money, grouped by route, with ageing of their unpaid bills.
+// Outstanding is the customer's current balance (not period-bound). It is spread over
+// their unpaid bills newest-first (older bills are assumed settled first); anything left
+// over with no unpaid bill behind it is reported as "Opening / other".
+app.get('/api/reports/route-customer-outstanding', async (_req: Request, res: Response) => {
+  try {
+    const [routes, customers] = await Promise.all([
+      prisma.route.findMany({
+        select: { id: true, code: true, name: true, _count: { select: { customers: true } } },
+        orderBy: { code: 'asc' }
+      }),
+      prisma.customer.findMany({
+        where: { outstandingBalance: { gt: 0.009 } },
+        select: {
+          id: true, code: true, name: true, companyName: true, phone: true, deliveryAddress: true,
+          routeId: true, creditLimit: true, outstandingBalance: true
+        }
+      })
+    ]);
+    const customerIds = customers.map(c => c.id);
+
+    const [unpaidOrders, lastPayments, lastBills, unroutedCount] = await Promise.all([
+      customerIds.length
+        ? prisma.order.findMany({
+            where: {
+              customerId: { in: customerIds },
+              status: { not: 'CANCELLED' },
+              paymentStatus: { in: ['UNPAID', 'PARTIAL'] }
+            },
+            select: { id: true, customerId: true, createdAt: true, netTotal: true, paidAmount: true, balanceAmount: true },
+            orderBy: { createdAt: 'desc' }
+          })
+        : Promise.resolve([] as any[]),
+      customerIds.length
+        ? prisma.customerPayment.findMany({
+            where: { customerId: { in: customerIds } },
+            select: { customerId: true, amount: true, createdAt: true },
+            orderBy: { createdAt: 'desc' }
+          })
+        : Promise.resolve([] as any[]),
+      customerIds.length
+        ? prisma.order.groupBy({
+            by: ['customerId'],
+            where: { customerId: { in: customerIds }, status: { not: 'CANCELLED' } },
+            _max: { createdAt: true }
+          })
+        : Promise.resolve([] as any[]),
+      prisma.customer.count({ where: { routeId: null } })
+    ]);
+
+    const ordersByCustomer = new Map<string, any[]>();
+    for (const o of unpaidOrders) {
+      if (!o.customerId) continue;
+      const list = ordersByCustomer.get(o.customerId) || [];
+      list.push(o);
+      ordersByCustomer.set(o.customerId, list);
+    }
+    const lastPaymentByCustomer = new Map<string, { amount: number; createdAt: Date }>();
+    for (const p of lastPayments) {
+      if (!lastPaymentByCustomer.has(p.customerId)) lastPaymentByCustomer.set(p.customerId, p);
+    }
+    const lastBillByCustomer = new Map<string, Date | null>(
+      (lastBills as any[]).map(b => [b.customerId, b._max?.createdAt || null])
+    );
+
+    const now = Date.now();
+    const DAY = 86400000;
+    const emptyAging = () => ({ d0_30: 0, d31_60: 0, d61_90: 0, d90p: 0, opening: 0 });
+    const bucketFor = (days: number) => (days <= 30 ? 'd0_30' : days <= 60 ? 'd31_60' : days <= 90 ? 'd61_90' : 'd90p');
+
+    const rows = customers.map(c => {
+      const outstanding = Math.max(0, c.outstandingBalance || 0);
+      const bills = ordersByCustomer.get(c.id) || []; // newest first
+      const aging = emptyAging();
+      let remaining = outstanding;
+      let unpaidBills = 0;
+      let oldestDate: Date | null = null;
+      for (const b of bills) {
+        if (remaining <= 0.009) break;
+        const billBal = b.balanceAmount > 0 ? b.balanceAmount : Math.max(0, (b.netTotal || 0) - (b.paidAmount || 0));
+        if (billBal <= 0.009) continue;
+        const portion = Math.min(billBal, remaining);
+        remaining -= portion;
+        unpaidBills += 1;
+        oldestDate = b.createdAt;
+        const days = Math.floor((now - new Date(b.createdAt).getTime()) / DAY);
+        (aging as any)[bucketFor(days)] += portion;
+      }
+      if (remaining > 0.009) aging.opening += remaining;
+      const lp = lastPaymentByCustomer.get(c.id);
+      return {
+        id: c.id,
+        code: c.code,
+        name: c.name,
+        companyName: c.companyName || '',
+        phone: c.phone || '',
+        address: c.deliveryAddress || '',
+        routeId: c.routeId,
+        creditLimit: c.creditLimit || 0,
+        outstanding,
+        overLimit: (c.creditLimit || 0) > 0 && outstanding > (c.creditLimit || 0),
+        unpaidBills,
+        oldestBillDate: oldestDate,
+        daysOutstanding: oldestDate ? Math.floor((now - new Date(oldestDate).getTime()) / DAY) : null,
+        lastPaymentDate: lp?.createdAt || null,
+        lastPaymentAmount: lp?.amount || 0,
+        lastBillDate: lastBillByCustomer.get(c.id) || null,
+        aging
+      };
+    });
+
+    const addAging = (a: any, b: any) => { for (const k of Object.keys(a)) a[k] += b[k] || 0; };
+    const buildGroup = (id: string | null, code: string, name: string, customerCount: number) => {
+      const list = rows
+        .filter(r => (r.routeId || null) === id)
+        .sort((a, b) => b.outstanding - a.outstanding);
+      const aging = emptyAging();
+      list.forEach(r => addAging(aging, r.aging));
+      return {
+        id, code, name, customerCount,
+        customersOwing: list.length,
+        totalOutstanding: list.reduce((s, r) => s + r.outstanding, 0),
+        unpaidBills: list.reduce((s, r) => s + r.unpaidBills, 0),
+        overLimitCount: list.filter(r => r.overLimit).length,
+        aging,
+        customers: list
+      };
+    };
+
+    const groups = routes.map(r => buildGroup(r.id, r.code, r.name, r._count.customers));
+    const knownRouteIds = new Set(routes.map(r => r.id));
+    if (rows.some(r => !r.routeId || !knownRouteIds.has(r.routeId))) {
+      rows.forEach(r => { if (r.routeId && !knownRouteIds.has(r.routeId)) r.routeId = null; });
+      groups.push(buildGroup(null, '-', 'No Route', unroutedCount));
+    }
+
+    const totalAging = emptyAging();
+    groups.forEach(g => addAging(totalAging, g.aging));
+    res.json({
+      generatedAt: new Date(),
+      totals: {
+        totalOutstanding: rows.reduce((s, r) => s + r.outstanding, 0),
+        customersOwing: rows.length,
+        unpaidBills: rows.reduce((s, r) => s + r.unpaidBills, 0),
+        overLimitCount: rows.filter(r => r.overLimit).length,
+        aging: totalAging
+      },
+      routes: groups
+    });
   } catch (error: any) {
     res.status(500).json({ error: error.message });
   }

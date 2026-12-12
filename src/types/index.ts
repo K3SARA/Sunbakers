@@ -905,6 +905,138 @@ export interface RepDetailReport {
   returnTotals: { lines: number; quantity: number; value: number };
 }
 
+export interface OutstandingAging {
+  d0_30: number;
+  d31_60: number;
+  d61_90: number;
+  d90p: number;
+  opening: number;
+}
+
+export interface RouteOutstandingCustomer {
+  id: string;
+  code: string;
+  name: string;
+  companyName: string;
+  phone: string;
+  address: string;
+  routeId: string | null;
+  creditLimit: number;
+  outstanding: number;
+  overLimit: boolean;
+  unpaidBills: number;
+  oldestBillDate: string | null;
+  daysOutstanding: number | null;
+  lastPaymentDate: string | null;
+  lastPaymentAmount: number;
+  lastBillDate: string | null;
+  aging: OutstandingAging;
+}
+
+export interface RouteOutstandingGroup {
+  id: string | null;
+  code: string;
+  name: string;
+  customerCount: number;
+  customersOwing: number;
+  totalOutstanding: number;
+  unpaidBills: number;
+  overLimitCount: number;
+  aging: OutstandingAging;
+  customers: RouteOutstandingCustomer[];
+}
+
+export interface RouteCustomerOutstandingReport {
+  generatedAt: string;
+  totals: {
+    totalOutstanding: number;
+    customersOwing: number;
+    unpaidBills: number;
+    overLimitCount: number;
+    aging: OutstandingAging;
+  };
+  routes: RouteOutstandingGroup[];
+}
+
+export interface LoadingDetailReport {
+  id: string;
+  loadingNumber: string;
+  date: string;
+  settledAt: string | null;
+  status: string;
+  notes: string | null;
+  lorry: { vehicleNumber: string; driverName: string; routeName: string; routeCode: string };
+  tripEnd: string | null;
+  quantities: { loaded: number; sold: number; free: number; returned: number };
+  totals: {
+    bills: number;
+    totalSales: number;
+    cashSales: number;
+    creditSales: number;
+    returnsValue: number;
+    collections: number;
+    expenses: number;
+    loadedValue: number;
+  };
+  items: {
+    productName: string;
+    sku: string;
+    unit: string;
+    unitPrice: number;
+    loadedQty: number;
+    loadedFreeQty: number;
+    transferInQty: number;
+    transferOutQty: number;
+    soldQty: number;
+    freeQty: number;
+    returnedQty: number;
+    discrepancyQty: number;
+    onLorry: number;
+    loadedValue: number;
+  }[];
+  bills: {
+    id: string;
+    billNumber: string;
+    createdAt: string;
+    customerName: string;
+    customerCode: string;
+    repName: string;
+    itemsCount: number;
+    discount: number;
+    returnAmount: number;
+    netTotal: number;
+    cash: number;
+    credit: number;
+    balance: number;
+    paymentStatus: string;
+  }[];
+  returns: {
+    id: string;
+    createdAt: string;
+    productName: string;
+    sku: string;
+    unit: string;
+    quantity: number;
+    unitPrice: number;
+    total: number;
+    returnType: string;
+    reason: string;
+    billNumber: string;
+    customerName: string;
+  }[];
+  collections: {
+    id: string;
+    receiptNumber: string;
+    createdAt: string;
+    customerName: string;
+    customerCode: string;
+    amount: number;
+    paymentMethod: string;
+    chequeNumber: string;
+  }[];
+  expenses: { id: string; date: string; category: string; title: string; amount: number; paidTo: string }[];
+}
+
 // --------------------------------------------------------
 // 10. HR & PAYROLL MANAGEMENT INTERFACES
 // --------------------------------------------------------
