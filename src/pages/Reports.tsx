@@ -29,6 +29,7 @@ import { RepCreditReturnsPanel } from '../components/RepCreditReturnsPanel';
 import { RouteCustomerOutstandingPanel } from '../components/RouteCustomerOutstandingPanel';
 import { LoadingDetailModal } from '../components/LoadingDetailModal';
 import { PaymentsReceivedPanel, PaymentsReceivedPanelHandle } from '../components/PaymentsReceivedPanel';
+import { ReturnsAnalysisPanel } from '../components/ReturnsAnalysisPanel';
 import { Order, StockMovement, Customer, LorryPerformanceReport, RepPerformanceReport, RepDetailReport, VehicleReturnsReport, SystemSettings, PaymentsReceivedReport } from '../types';
 import { useCurrency } from '../context/CurrencyContext';
 import { DateRangeFilter, DatePreset, todayRange } from '../components/DateRangeFilter';
@@ -1232,6 +1233,19 @@ export const Reports: React.FC<ReportsProps> = ({ isActive, onViewInvoice, onEdi
                   })}
                 </div>
               </div>
+
+              {/* Route / customer / item analysis with A4 prints */}
+              <ReturnsAnalysisPanel
+                items={returnsReport.recentReturnItems}
+                periodLabel={`${getPresetLabel()}${datePreset === 'custom' && (dateRange.from || dateRange.to) ? ` (${fmtDate(dateRange.from)} – ${fmtDate(dateRange.to)})` : ''}`}
+                scopeLabel={
+                  selectedVehicleFilter === 'ALL'
+                    ? 'All vehicles'
+                    : selectedVehicleFilter === 'COUNTER'
+                      ? 'Warehouse counter'
+                      : returnsReport.vehicles?.find((v) => v.lorryId === selectedVehicleFilter)?.vehicleNumber || 'Selected vehicle'
+                }
+              />
 
               {/* Line Items Filter & Detailed Table */}
               <div className="space-y-3 pt-2">

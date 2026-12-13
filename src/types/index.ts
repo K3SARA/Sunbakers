@@ -696,10 +696,12 @@ export interface VehicleReturnItemDetail {
   date: string;
   customerId: string;
   customerName: string;
+  customerCode?: string;
   lorryId?: string | null;
   vehicleNumber?: string | null;
   driverName?: string | null;
   routeName?: string | null;
+  routeCode?: string;
   productId: string;
   productName: string;
   sku: string;
