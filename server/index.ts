@@ -14,6 +14,13 @@ function clampDiscountPercent(value: unknown): number {
 
 // Installed desktop copies keep an existing SQLite database that is never re-pushed,
 // so add columns introduced after release here before any request is served.
+// Case-insensitive "contains" for search boxes. PostgreSQL (Railway) is case-sensitive by
+// default, so it needs mode: insensitive; SQLite (desktop) already ignores case for LIKE and
+// rejects the mode option.
+const isPostgresDb = () => /^postgres(ql)?:\/\//.test(process.env.DATABASE_URL || '');
+const textMatch = (value: string): any =>
+  isPostgresDb() ? { contains: value.trim(), mode: 'insensitive' } : { contains: value.trim() };
+
 async function ensureSchemaUpgrades() {
   const isSqlite = (process.env.DATABASE_URL || '').startsWith('file:');
   // [table, column, SQLite type, PostgreSQL type]
@@ -1579,9 +1586,9 @@ app.get('/api/products', async (req: Request, res: Response) => {
 
     if (search && typeof search === 'string') {
       where.OR = [
-        { name: { contains: search } },
-        { sku: { contains: search } },
-        { category: { contains: search } }
+        { name: textMatch(search) },
+        { sku: textMatch(search) },
+        { category: textMatch(search) }
       ];
     }
 
@@ -1974,10 +1981,10 @@ app.get('/api/suppliers', async (req: Request, res: Response) => {
     const where: any = {};
     if (search && typeof search === 'string') {
       where.OR = [
-        { name: { contains: search } },
-        { code: { contains: search } },
-        { contactPerson: { contains: search } },
-        { phone: { contains: search } }
+        { name: textMatch(search) },
+        { code: textMatch(search) },
+        { contactPerson: textMatch(search) },
+        { phone: textMatch(search) }
       ];
     }
 
@@ -3675,10 +3682,10 @@ app.get('/api/customers', async (req: Request, res: Response) => {
 
     if (search && typeof search === 'string') {
       where.OR = [
-        { name: { contains: search } },
-        { code: { contains: search } },
-        { phone: { contains: search } },
-        { companyName: { contains: search } }
+        { name: textMatch(search) },
+        { code: textMatch(search) },
+        { phone: textMatch(search) },
+        { companyName: textMatch(search) }
       ];
     }
 
@@ -4329,12 +4336,12 @@ app.get('/api/cheques', async (req: Request, res: Response) => {
     if (search && typeof search === 'string' && search.trim() !== '') {
       const q = search.trim();
       where.OR = [
-        { chequeNumber: { contains: q } },
-        { bankName: { contains: q } },
-        { receiptNumber: { contains: q } },
-        { notes: { contains: q } },
-        { customer: { name: { contains: q } } },
-        { customer: { code: { contains: q } } }
+        { chequeNumber: textMatch(q) },
+        { bankName: textMatch(q) },
+        { receiptNumber: textMatch(q) },
+        { notes: textMatch(q) },
+        { customer: { name: textMatch(q) } },
+        { customer: { code: textMatch(q) } }
       ];
     }
 
@@ -5951,6 +5958,100 @@ app.get('/api/reports/loadings/:id', async (req: Request, res: Response) => {
   }
 });
 
+// Every payment received in a period, in one list:
+//  - COLLECTION: customer payments / receipts (cash, cheque, bank) incl. cheques taken on a bill
+//  - BILL: money taken on the bill itself when it was made. Later collections also raise a
+//    bill's paid amount, so bill-time money = paid on the bill minus what collections allocated.
+app.get('/api/reports/payments-received', async (req: Request, res: Response) => {
+  try {
+    const { from, to } = req.query;
+    const range: any = {};
+    if (from) range.gte = new Date(String(from));
+    if (to) range.lte = new Date(String(to));
+    const createdAt = from || to ? range : undefined;
+
+    const [payments, bills, reps] = await Promise.all([
+      prisma.customerPayment.findMany({
+        where: createdAt ? { createdAt } : {},
+        include: {
+          customer: { select: { name: true, code: true, route: { select: { name: true, code: true } } } },
+          lorry: { select: { vehicleNumber: true } },
+          allocations: { include: { order: { select: { orderNumber: true, paperBillNumber: true } } } }
+        },
+        orderBy: { createdAt: 'desc' }
+      }),
+      prisma.order.findMany({
+        where: {
+          status: { not: 'CANCELLED' },
+          ...(createdAt ? { createdAt } : {}),
+          OR: [{ cashReceived: { gt: 0 } }, { paidAmount: { gt: 0 } }]
+        },
+        select: {
+          id: true, orderNumber: true, paperBillNumber: true, createdAt: true, repId: true,
+          netTotal: true, cashReceived: true, paidAmount: true, paymentMethod: true,
+          customer: { select: { name: true, code: true, route: { select: { name: true, code: true } } } },
+          route: { select: { name: true, code: true } },
+          lorry: { select: { vehicleNumber: true, driverName: true } },
+          allocations: { select: { amount: true } }
+        },
+        orderBy: { createdAt: 'desc' }
+      }),
+      prisma.user.findMany({ select: { id: true, fullName: true } })
+    ]);
+    const repName = new Map(reps.map(r => [r.id, r.fullName]));
+
+    const entries: any[] = payments.map(p => ({
+      id: p.id,
+      kind: 'COLLECTION',
+      date: p.createdAt,
+      reference: p.receiptNumber,
+      customerName: p.customer?.name || '',
+      customerCode: p.customer?.code || '',
+      routeName: p.customer?.route?.name || '',
+      method: p.paymentMethod || 'CASH',
+      chequeNumber: p.chequeNumber || '',
+      bankName: p.bankName || '',
+      chequeStatus: p.paymentMethod === 'CHEQUE' ? p.chequeStatus || 'PENDING' : '',
+      collectedBy: p.collectedBy || '',
+      vehicleNumber: p.lorry?.vehicleNumber || '',
+      appliedTo: p.allocations.map(a => a.order?.paperBillNumber || a.order?.orderNumber).filter(Boolean),
+      notes: p.notes || '',
+      amount: p.amount || 0
+    }));
+
+    for (const o of bills) {
+      const paid = Math.max(o.paidAmount || 0, o.cashReceived || 0);
+      const allocated = o.allocations.reduce((s, a) => s + (a.amount || 0), 0);
+      const atBilling = Math.min(o.netTotal || 0, paid) - allocated;
+      if (atBilling <= 0.009) continue;
+      const method = o.paymentMethod === 'CREDIT' || !o.paymentMethod ? 'CASH' : o.paymentMethod;
+      entries.push({
+        id: o.id,
+        kind: 'BILL',
+        date: o.createdAt,
+        reference: o.paperBillNumber || o.orderNumber,
+        customerName: o.customer?.name || 'Walk-in',
+        customerCode: o.customer?.code || '',
+        routeName: o.customer?.route?.name || o.route?.name || '',
+        method,
+        chequeNumber: '',
+        bankName: '',
+        chequeStatus: '',
+        collectedBy: (o.repId && repName.get(o.repId)) || o.lorry?.driverName || 'Counter',
+        vehicleNumber: o.lorry?.vehicleNumber || '',
+        appliedTo: [o.paperBillNumber || o.orderNumber],
+        notes: '',
+        amount: atBilling
+      });
+    }
+    entries.sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime());
+
+    res.json({ entries });
+  } catch (error: any) {
+    res.status(500).json({ error: error.message });
+  }
+});
+
 // Vehicle-wise Returns & Damages Report (Minimal, Clean & Clear)
 app.get('/api/reports/vehicle-returns', async (req: Request, res: Response) => {
   try {
@@ -7392,11 +7493,11 @@ app.get('/api/expenses', async (req: Request, res: Response) => {
 
     if (search && typeof search === 'string') {
       where.OR = [
-        { title: { contains: search } },
-        { expenseNumber: { contains: search } },
-        { referenceNumber: { contains: search } },
-        { paidTo: { contains: search } },
-        { notes: { contains: search } }
+        { title: textMatch(search) },
+        { expenseNumber: textMatch(search) },
+        { referenceNumber: textMatch(search) },
+        { paidTo: textMatch(search) },
+        { notes: textMatch(search) }
       ];
     }
 
@@ -7677,9 +7778,9 @@ app.get('/api/manufacturing/recipes', async (req: Request, res: Response) => {
     const where: any = {};
     if (search && typeof search === 'string') {
       where.OR = [
-        { name: { contains: search } },
-        { code: { contains: search } },
-        { product: { name: { contains: search } } }
+        { name: textMatch(search) },
+        { code: textMatch(search) },
+        { product: { name: textMatch(search) } }
       ];
     }
 
@@ -8179,12 +8280,12 @@ app.get('/api/hr/employees', async (req: Request, res: Response) => {
     if (search && typeof search === 'string' && search.trim() !== '') {
       const q = search.trim();
       where.OR = [
-        { fullName: { contains: q } },
-        { callingName: { contains: q } },
-        { employeeNumber: { contains: q } },
-        { nicNumber: { contains: q } },
-        { phone: { contains: q } },
-        { designation: { contains: q } }
+        { fullName: textMatch(q) },
+        { callingName: textMatch(q) },
+        { employeeNumber: textMatch(q) },
+        { nicNumber: textMatch(q) },
+        { phone: textMatch(q) },
+        { designation: textMatch(q) }
       ];
     }
 

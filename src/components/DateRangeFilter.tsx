@@ -1,6 +1,15 @@
 import React, { useState } from 'react';
 import { Calendar } from 'lucide-react';
 
+/** Start and end of today (local time), matching the filter's default "Today" preset */
+export const todayRange = (): { from: string; to: string } => {
+  const start = new Date();
+  start.setHours(0, 0, 0, 0);
+  const end = new Date();
+  end.setHours(23, 59, 59, 999);
+  return { from: start.toISOString(), to: end.toISOString() };
+};
+
 export type DatePreset = 'today' | 'yesterday' | 'thisWeek' | 'thisMonth' | 'custom';
 
 export interface DateRange {

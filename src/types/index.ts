@@ -958,6 +958,30 @@ export interface RouteCustomerOutstandingReport {
   routes: RouteOutstandingGroup[];
 }
 
+export interface PaymentReceivedEntry {
+  id: string;
+  /** COLLECTION = customer payment / receipt; BILL = money taken on the bill when it was made */
+  kind: 'COLLECTION' | 'BILL';
+  date: string;
+  reference: string;
+  customerName: string;
+  customerCode: string;
+  routeName: string;
+  method: string;
+  chequeNumber: string;
+  bankName: string;
+  chequeStatus: string;
+  collectedBy: string;
+  vehicleNumber: string;
+  appliedTo: string[];
+  notes: string;
+  amount: number;
+}
+
+export interface PaymentsReceivedReport {
+  entries: PaymentReceivedEntry[];
+}
+
 export interface LoadingDetailReport {
   id: string;
   loadingNumber: string;

@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import {
   Download,
   Printer,
@@ -18,7 +18,8 @@ import {
   Phone,
   ChevronRight,
   Loader2,
-  Eye
+  Eye,
+  Wallet
 } from 'lucide-react';
 import { ReportService, CustomerService, SettingsService, OrderService } from '../services/api';
 import { printReceiptElement } from '../utils/printHelper';
@@ -27,9 +28,10 @@ import { RouteRankingChart } from '../components/RouteRankingChart';
 import { RepCreditReturnsPanel } from '../components/RepCreditReturnsPanel';
 import { RouteCustomerOutstandingPanel } from '../components/RouteCustomerOutstandingPanel';
 import { LoadingDetailModal } from '../components/LoadingDetailModal';
-import { Order, StockMovement, Customer, LorryPerformanceReport, RepPerformanceReport, RepDetailReport, VehicleReturnsReport, SystemSettings } from '../types';
+import { PaymentsReceivedPanel, PaymentsReceivedPanelHandle } from '../components/PaymentsReceivedPanel';
+import { Order, StockMovement, Customer, LorryPerformanceReport, RepPerformanceReport, RepDetailReport, VehicleReturnsReport, SystemSettings, PaymentsReceivedReport } from '../types';
 import { useCurrency } from '../context/CurrencyContext';
-import { DateRangeFilter, DatePreset } from '../components/DateRangeFilter';
+import { DateRangeFilter, DatePreset, todayRange } from '../components/DateRangeFilter';
 import { ProfitAndLoss } from './ProfitAndLoss';
 import { FreeIssues } from './FreeIssues';
 import { useLiveRefresh } from '../hooks/useLiveRefresh';
@@ -43,12 +45,14 @@ interface ReportsProps {
 
 export const Reports: React.FC<ReportsProps> = ({ isActive, onViewInvoice, onEditBill }) => {
   const { formatMoney } = useCurrency();
-  const [activeTab, setActiveTab] = useState<'PNL' | 'LORRIES' | 'RETURNS' | 'ROUTES' | 'SALES' | 'FREE_ISSUES' | 'STOCK' | 'BALANCES' | 'REPS'>('LORRIES');
-  const [, setLoading] = useState(false);
+  const [activeTab, setActiveTab] = useState<'PNL' | 'LORRIES' | 'RETURNS' | 'ROUTES' | 'SALES' | 'FREE_ISSUES' | 'STOCK' | 'BALANCES' | 'PAYMENTS' | 'REPS'>('LORRIES');
+  const [paymentsData, setPaymentsData] = useState<PaymentsReceivedReport | null>(null);
+  const paymentsPanelRef = useRef<PaymentsReceivedPanelHandle>(null);
+  const [loading, setLoading] = useState(false);
 
   // Date filter state
   const [datePreset, setDatePreset] = useState<DatePreset>('today');
-  const [dateRange, setDateRange] = useState<{ from?: string; to?: string }>({});
+  const [dateRange, setDateRange] = useState<{ from?: string; to?: string }>(todayRange);
 
   // Data
   const [lorryReport, setLorryReport] = useState<LorryPerformanceReport | null>(null);
@@ -191,6 +195,8 @@ export const Reports: React.FC<ReportsProps> = ({ isActive, onViewInvoice, onEdi
       } else if (activeTab === 'BALANCES') {
         const balances = await ReportService.getCustomerBalances();
         setBalancesData(balances);
+      } else if (activeTab === 'PAYMENTS') {
+        setPaymentsData(await ReportService.getPaymentsReceived(dateRange.from, dateRange.to));
       } else if (activeTab === 'REPS') {
         const data = await ReportService.getRepPerformance(dateRange.from, dateRange.to);
         setRepReport(data);
@@ -225,6 +231,10 @@ export const Reports: React.FC<ReportsProps> = ({ isActive, onViewInvoice, onEdi
   };
 
   const exportCSV = () => {
+    if (activeTab === 'PAYMENTS') {
+      paymentsPanelRef.current?.exportCsv();
+      return;
+    }
     let csvContent = 'data:text/csv;charset=utf-8,';
 
     if (activeTab === 'LORRIES') {
@@ -282,6 +292,10 @@ export const Reports: React.FC<ReportsProps> = ({ isActive, onViewInvoice, onEdi
 
   // Document-style print of the active report (tables & figures, not a screenshot of the UI)
   const handlePrint = () => {
+    if (activeTab === 'PAYMENTS') {
+      paymentsPanelRef.current?.print();
+      return;
+    }
     const period = `Period: ${getPresetLabel()}${
       datePreset === 'custom' && (dateRange.from || dateRange.to)
         ? ` (${fmtDate(dateRange.from)} – ${fmtDate(dateRange.to)})`
@@ -684,6 +698,13 @@ export const Reports: React.FC<ReportsProps> = ({ isActive, onViewInvoice, onEdi
           >
             <Users className="w-3.5 h-3.5 text-purple-600" /> Receivables
           </button>
+          <button
+            onClick={() => setActiveTab('PAYMENTS')}
+            className={`px-3 py-1.5 rounded-xl text-xs font-bold flex items-center gap-1.5 transition whitespace-nowrap ${activeTab === 'PAYMENTS' ? 'bg-white text-slate-900 shadow-sm' : 'text-slate-600 hover:text-slate-900'
+              }`}
+          >
+            <Wallet className="w-3.5 h-3.5 text-emerald-600" /> Payments Received
+          </button>
         </div>
 
         {/* Date Filter (Not applicable to static balances or standalone Free Issues view which has its own toolbar) */}
@@ -714,6 +735,7 @@ export const Reports: React.FC<ReportsProps> = ({ isActive, onViewInvoice, onEdi
                 {activeTab === 'SALES' && 'Daily Driver Sales Bills Log'}
                 {activeTab === 'STOCK' && 'Central Warehouse Stock Movements (Inbounds, Loads, Returns)'}
                 {activeTab === 'BALANCES' && 'Route Retail Customer Credit Statements'}
+                {activeTab === 'PAYMENTS' && 'Payments Received (Cash, Cheque & Bank)'}
               </h2>
               <div className="flex items-center gap-3 text-xs text-slate-400 mt-1">
                 <span>Filter: <strong>{getPresetLabel()}</strong></span>
@@ -2166,6 +2188,16 @@ export const Reports: React.FC<ReportsProps> = ({ isActive, onViewInvoice, onEdi
               </tbody>
             </table>
           </div>
+        )}
+
+        {/* 6. PAYMENTS RECEIVED */}
+        {activeTab === 'PAYMENTS' && (
+          <PaymentsReceivedPanel
+            ref={paymentsPanelRef}
+            data={paymentsData}
+            loading={loading}
+            periodLabel={`${getPresetLabel()}${datePreset === 'custom' && (dateRange.from || dateRange.to) ? ` (${fmtDate(dateRange.from)} – ${fmtDate(dateRange.to)})` : ''}`}
+          />
         )}
 
         {/* 5. CUSTOMER BALANCES REPORT */}

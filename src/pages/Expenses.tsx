@@ -25,7 +25,7 @@ import {
 import { ExpenseService, LorryService } from '../services/api';
 import { Expense, ExpenseCategory, ExpenseSummary, Lorry } from '../types';
 import { useCurrency } from '../context/CurrencyContext';
-import { DateRangeFilter, DatePreset } from '../components/DateRangeFilter';
+import { DateRangeFilter, DatePreset, todayRange } from '../components/DateRangeFilter';
 import { useLiveRefresh } from '../hooks/useLiveRefresh';
 
 interface CategoryConfig {
@@ -105,7 +105,7 @@ export const Expenses: React.FC<ExpensesProps> = ({ isActive }) => {
 
   // Filters
   const [datePreset, setDatePreset] = useState<DatePreset>('today');
-  const [dateRange, setDateRange] = useState<{ from?: string; to?: string }>({});
+  const [dateRange, setDateRange] = useState<{ from?: string; to?: string }>(todayRange);
   const [selectedCategory, setSelectedCategory] = useState<string>('ALL');
   const [selectedLorryId, setSelectedLorryId] = useState<string>('ALL');
   const [selectedPaymentMethod, setSelectedPaymentMethod] = useState<string>('ALL');

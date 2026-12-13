@@ -17,7 +17,7 @@ import {
 import { ReportService } from '../services/api';
 import { ProfitAndLossReport } from '../types';
 import { useCurrency } from '../context/CurrencyContext';
-import { DateRangeFilter, DatePreset } from '../components/DateRangeFilter';
+import { DateRangeFilter, DatePreset, todayRange } from '../components/DateRangeFilter';
 import { useLiveRefresh } from '../hooks/useLiveRefresh';
 import { printReport, fmtDate } from '../utils/reportPrint';
 
@@ -30,7 +30,7 @@ export const ProfitAndLoss: React.FC<ProfitAndLossProps> = ({ isActive }) => {
   const [report, setReport] = useState<ProfitAndLossReport | null>(null);
   const [loading, setLoading] = useState<boolean>(true);
   const [datePreset, setDatePreset] = useState<DatePreset>('today');
-  const [dateRange, setDateRange] = useState<{ from?: string; to?: string }>({});
+  const [dateRange, setDateRange] = useState<{ from?: string; to?: string }>(todayRange);
   const [searchProduct, setSearchProduct] = useState<string>('');
 
   useLiveRefresh(() => {

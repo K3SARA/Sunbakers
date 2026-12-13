@@ -17,7 +17,7 @@ import {
 import { ReportService } from '../services/api';
 import { DashboardStats, Order } from '../types';
 import { useCurrency } from '../context/CurrencyContext';
-import { DateRangeFilter, DatePreset } from '../components/DateRangeFilter';
+import { DateRangeFilter, DatePreset, todayRange } from '../components/DateRangeFilter';
 import { useLiveRefresh } from '../hooks/useLiveRefresh';
 
 interface DashboardProps {
@@ -43,7 +43,7 @@ export const Dashboard: React.FC<DashboardProps> = ({
   const [stats, setStats] = useState<DashboardStats | null>(null);
   const [loading, setLoading] = useState(true);
   const [datePreset, setDatePreset] = useState<DatePreset>('today');
-  const [dateRange, setDateRange] = useState<{ from?: string; to?: string }>({});
+  const [dateRange, setDateRange] = useState<{ from?: string; to?: string }>(todayRange);
 
   const activeRangeRef = useRef<{ from?: string; to?: string }>({});
 
