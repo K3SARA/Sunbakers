@@ -1754,15 +1754,15 @@ export const RepBilling: React.FC<RepBillingProps> = ({
                         <Wallet className="w-5 h-5" />
                       </div>
                       <div className="min-w-0">
-                        <span className="font-bold text-xs text-emerald-950 block truncate">
+                        <span className="font-bold text-xs leading-tight text-emerald-950 block">
                           Direct Outstand
                         </span>
-                        <span className="text-[10px] text-emerald-700 font-medium block truncate">
+                        <span className="text-[10px] leading-tight mt-0.5 text-emerald-700 font-medium block">
                           Collect debt / due
                         </span>
                       </div>
                     </div>
-                    <span className="text-[10px] font-bold text-emerald-800 bg-emerald-100/90 px-2 py-0.5 rounded-lg shrink-0 font-mono">
+                    <span className="hidden sm:inline text-[10px] font-bold text-emerald-800 bg-emerald-100/90 px-2 py-0.5 rounded-lg shrink-0 font-mono">
                       Collect
                     </span>
                   </button>
@@ -1782,15 +1782,15 @@ export const RepBilling: React.FC<RepBillingProps> = ({
                         <RotateCcw className="w-5 h-5" />
                       </div>
                       <div className="min-w-0">
-                        <span className="font-bold text-xs text-amber-950 block truncate">
+                        <span className="font-bold text-xs leading-tight text-amber-950 block">
                           Direct Returns
                         </span>
-                        <span className="text-[10px] text-amber-700 font-medium block truncate">
+                        <span className="text-[10px] leading-tight mt-0.5 text-amber-700 font-medium block">
                           Stale bread / market
                         </span>
                       </div>
                     </div>
-                    <span className="text-[10px] font-bold text-amber-800 bg-amber-100/90 px-2 py-0.5 rounded-lg shrink-0 font-mono">
+                    <span className="hidden sm:inline text-[10px] font-bold text-amber-800 bg-amber-100/90 px-2 py-0.5 rounded-lg shrink-0 font-mono">
                       Return
                     </span>
                   </button>
@@ -1904,34 +1904,49 @@ export const RepBilling: React.FC<RepBillingProps> = ({
                   <div
                     key={customer.id}
                     onClick={() => setSelectedCustomerId(customer.id)}
-                    className={`cursor-pointer p-3 rounded-xl border transition flex items-center justify-between gap-2.5 ${
+                    className={`cursor-pointer p-3 rounded-xl border transition ${
                       isSelected
                         ? 'border-blue-600 bg-blue-50/70 shadow-xs ring-1 ring-blue-500'
+                        : hasDue
+                        ? 'border-slate-200 border-l-4 border-l-rose-400 bg-white hover:border-slate-300 shadow-2xs'
                         : 'border-slate-200 bg-white hover:border-slate-300 shadow-2xs'
                     }`}
                   >
-                    <div className="min-w-0 flex-1">
-                      <div className="flex items-center gap-2">
-                        <span className="font-bold text-xs text-slate-900 truncate">
+                    {/* Row 1: who the customer is (always fully visible) */}
+                    <div className="flex items-start gap-2.5">
+                      <div className="min-w-0 flex-1">
+                        <p className="font-bold text-sm leading-snug text-slate-900 break-words">
                           {customer.name}
-                        </span>
-                        {customer.code && (
-                          <span className="text-[10px] text-slate-400 font-mono">
-                            {customer.code}
-                          </span>
-                        )}
+                        </p>
+                        <p className="text-[11px] text-slate-500 truncate mt-0.5">
+                          {customer.code && <span className="font-mono text-slate-400">{customer.code}</span>}
+                          {customer.code && (customer.phone || customer.deliveryAddress) && <span className="mx-1 text-slate-300">•</span>}
+                          <span>{customer.phone || customer.deliveryAddress || (customer.code ? '' : 'No phone')}</span>
+                        </p>
                       </div>
-                      <p className="text-[11px] text-slate-500 truncate">
-                        {customer.phone || customer.deliveryAddress || 'No phone'}
-                      </p>
+                      <div
+                        className={`w-5 h-5 mt-0.5 rounded-full flex items-center justify-center text-xs shrink-0 transition ${
+                          isSelected ? 'bg-blue-600 text-white' : 'border border-slate-300'
+                        }`}
+                      >
+                        {isSelected && '✓'}
+                      </div>
                     </div>
 
-                    <div className="flex items-center gap-1.5 shrink-0">
+                    {/* Row 2: balance + quick actions */}
+                    <div className="mt-2 flex items-center justify-between gap-2">
                       {hasDue ? (
-                        <div className="flex items-center gap-1.5">
-                          <span className="text-[11px] font-bold text-rose-600 bg-rose-50 border border-rose-200 px-2 py-0.5 rounded-lg font-mono">
-                            Due: {formatMoney(balance)}
-                          </span>
+                        <span className="text-[11px] font-bold text-rose-600 bg-rose-50 border border-rose-200 px-2 py-0.5 rounded-lg font-mono whitespace-nowrap">
+                          Due {formatMoney(balance)}
+                        </span>
+                      ) : (
+                        <span className="text-[10px] font-semibold text-emerald-600 bg-emerald-50 px-2 py-0.5 rounded-lg">
+                          No dues
+                        </span>
+                      )}
+
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        {hasDue && (
                           <button
                             type="button"
                             onClick={(e) => {
@@ -1939,40 +1954,28 @@ export const RepBilling: React.FC<RepBillingProps> = ({
                               setCollectingCustomer(customer);
                               setShowCollectModal(true);
                             }}
-                            className="px-2 py-1 bg-emerald-600 hover:bg-emerald-700 active:scale-95 text-white rounded-lg text-[11px] font-bold flex items-center gap-1 shadow-2xs transition shrink-0 cursor-pointer"
+                            className="px-2.5 py-1.5 bg-emerald-600 hover:bg-emerald-700 active:scale-95 text-white rounded-lg text-[11px] font-bold flex items-center gap-1 shadow-2xs transition cursor-pointer"
                             title="Collect Outstanding Payment without billing"
                           >
-                            <Wallet className="w-3 h-3" />
+                            <Wallet className="w-3.5 h-3.5" />
                             <span>Collect</span>
                           </button>
-                        </div>
-                      ) : (
-                        <span className="text-[10px] font-semibold text-emerald-600 bg-emerald-50 px-2 py-0.5 rounded-lg">
-                          Clear
-                        </span>
-                      )}
+                        )}
 
-                      {/* Direct Return Button */}
-                      <button
-                        type="button"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          setDirectReturnCustomer(customer);
-                          setShowDirectReturnModal(true);
-                        }}
-                        className="px-2 py-1 bg-amber-500 hover:bg-amber-600 active:scale-95 text-white rounded-lg text-[11px] font-bold flex items-center gap-1 shadow-2xs transition shrink-0 cursor-pointer"
-                        title="Collect Stale / Returns from this customer"
-                      >
-                        <RotateCcw className="w-3 h-3" />
-                        <span>Return</span>
-                      </button>
-
-                      <div
-                        className={`w-5 h-5 rounded-full flex items-center justify-center text-xs transition ${
-                          isSelected ? 'bg-blue-600 text-white' : 'border border-slate-300'
-                        }`}
-                      >
-                        {isSelected && '✓'}
+                        {/* Direct Return Button */}
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setDirectReturnCustomer(customer);
+                            setShowDirectReturnModal(true);
+                          }}
+                          className="px-2.5 py-1.5 bg-amber-500 hover:bg-amber-600 active:scale-95 text-white rounded-lg text-[11px] font-bold flex items-center gap-1 shadow-2xs transition cursor-pointer"
+                          title="Collect Stale / Returns from this customer"
+                        >
+                          <RotateCcw className="w-3.5 h-3.5" />
+                          <span>Return</span>
+                        </button>
                       </div>
                     </div>
                   </div>
