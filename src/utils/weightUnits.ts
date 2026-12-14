@@ -65,3 +65,31 @@ export const convertToInventoryBaseQty = (
   return enteredQty;
 };
 
+
+export const isLitreUnit = (unit?: string): boolean => {
+  if (!unit) return false;
+  const u = unit.trim().toLowerCase();
+  return ['l', 'ltr', 'ltrs', 'litre', 'litres', 'liter', 'liters'].includes(u);
+};
+
+/** Kg and Litre items can be billed and moved in decimals (1.5 = 1 Kg 500 g). Everything else is whole units. */
+export const allowsDecimalQty = (unit?: string): boolean => isKgUnit(unit) || isLitreUnit(unit);
+
+/** Parse a quantity typed into an input: up to 3 decimals for Kg/Litre items, whole numbers otherwise. */
+export const parseQtyInput = (value: string | number, unit?: string): number => {
+  const n = typeof value === 'number' ? value : parseFloat(value);
+  if (!Number.isFinite(n) || n <= 0) return 0;
+  return allowsDecimalQty(unit) ? Math.round(n * 1000) / 1000 : Math.floor(n);
+};
+
+/** Input attributes for a quantity box, matched to the item's unit. */
+export const qtyInputProps = (unit?: string, minQty: 0 | 1 = 1) =>
+  allowsDecimalQty(unit)
+    ? { step: '0.001', min: minQty ? '0.001' : '0', inputMode: 'decimal' as const }
+    : { step: '1', min: String(minQty), inputMode: 'numeric' as const };
+
+/** Show a quantity without float noise: 1.5, 2, 0.25. */
+export const formatQty = (value: number | string | null | undefined): string => {
+  const n = Number(value) || 0;
+  return parseFloat(n.toFixed(3)).toString();
+};

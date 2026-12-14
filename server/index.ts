@@ -21,6 +21,48 @@ const isPostgresDb = () => /^postgres(ql)?:\/\//.test(process.env.DATABASE_URL |
 const textMatch = (value: string): any =>
   isPostgresDb() ? { contains: value.trim(), mode: 'insensitive' } : { contains: value.trim() };
 
+// ---- Decimal quantities: Kg and Litre items can be billed/moved as 1.5 (= 1 Kg 500 g); others stay whole ----
+const QTY_EPS = 0.0005;
+const roundQty = (n: number) => Math.round((Number(n) || 0) * 1000) / 1000;
+const roundMoney = (n: number) => Math.round((Number(n) || 0) * 100) / 100;
+const parseQty = (v: any): number => {
+  const n = parseFloat(v);
+  return Number.isFinite(n) && n > 0 ? roundQty(n) : 0;
+};
+const allowsDecimalQty = (unit?: string | null) =>
+  ['kg', 'kgs', 'kilogram', 'kilograms', 'l', 'ltr', 'ltrs', 'litre', 'litres', 'liter', 'liters'].includes((unit || '').trim().toLowerCase());
+const assertQtyAllowed = (product: { name: string; unit?: string | null }, ...qtys: number[]) => {
+  if (allowsDecimalQty(product.unit)) return;
+  if (qtys.some(q => !Number.isInteger(q))) {
+    throw new Error(`"${product.name}" is counted in whole ${product.unit || 'units'}. Decimal quantities (like 1.5) are only for Kg and Litre items.`);
+  }
+};
+// Quantity columns that can now hold decimals; adding/subtracting decimals leaves float noise (8.200000000001),
+// so after each stock movement the touched tables are rounded back to 4 decimals.
+const DECIMAL_QTY_COLUMNS: Array<[string, string[]]> = [
+  ['LorryStock', ['quantity', 'freeQuantity']],
+  ['LorryLoading', ['totalLoadedItems', 'totalSoldItems', 'totalFreeItems', 'totalReturnedItems']],
+  ['LorryLoadingItem', ['loadedQty', 'loadedFreeQty', 'transferredOutQty', 'transferredOutFreeQty', 'transferredInQty', 'transferredInFreeQty', 'soldQty', 'freeQty', 'returnedQty', 'returnedFreeQty', 'discrepancyQty']],
+  ['OrderItem', ['quantity', 'freeQuantity']],
+  ['OrderReturn', ['quantity']],
+  ['LorryTransferItem', ['quantity', 'freeQuantity']]
+];
+const NOISE_COLUMNS: Array<[string, string[]]> = [
+  ['LorryStock', ['quantity', 'freeQuantity']],
+  ['LorryLoading', ['totalLoadedItems', 'totalSoldItems', 'totalFreeItems', 'totalReturnedItems']],
+  ['LorryLoadingItem', DECIMAL_QTY_COLUMNS[2][1]],
+  ['Product', ['currentStock', 'freeStock', 'damageStock']]
+];
+async function roundQtyNoise(db: any) {
+  const pg = isPostgresDb();
+  for (const [table, cols] of NOISE_COLUMNS) {
+    for (const col of cols) {
+      const rounded = pg ? `ROUND("${col}"::numeric, 4)::double precision` : `ROUND("${col}", 4)`;
+      await db.$executeRawUnsafe(`UPDATE "${table}" SET "${col}" = ${rounded} WHERE "${col}" <> ${rounded}`);
+    }
+  }
+}
+
 async function ensureSchemaUpgrades() {
   const isSqlite = (process.env.DATABASE_URL || '').startsWith('file:');
   // [table, column, SQLite type, PostgreSQL type]
@@ -35,6 +77,24 @@ async function ensureSchemaUpgrades() {
     ['OrderReturn_attributedRepId_idx', 'OrderReturn', 'attributedRepId']
   ];
   // Decimal stock columns (Float) need no change on SQLite: its integer columns also store decimals.
+  // On PostgreSQL, turn any quantity column still typed integer into double precision.
+  if (!isSqlite) {
+    for (const [table, cols] of DECIMAL_QTY_COLUMNS) {
+      for (const col of cols) {
+        try {
+          const info = await prisma.$queryRawUnsafe<Array<{ data_type: string }>>(
+            `SELECT data_type FROM information_schema.columns WHERE table_name = $1 AND column_name = $2`, table, col
+          );
+          if (info[0] && info[0].data_type === 'integer') {
+            await prisma.$executeRawUnsafe(`ALTER TABLE "${table}" ALTER COLUMN "${col}" TYPE DOUBLE PRECISION`);
+            console.log(`[Schema Upgrade] ${table}.${col} now holds decimals`);
+          }
+        } catch (err) {
+          console.error(`[Schema Upgrade] ${table}.${col} decimal change failed:`, err);
+        }
+      }
+    }
+  }
 
   for (const [table, column, sqliteType, pgType] of columns) {
     try {
@@ -2523,15 +2583,16 @@ app.post('/api/lorries/:id/load', async (req: Request, res: Response) => {
 
       // Check warehouse stock availability
       for (const item of items) {
-        const qty = parseInt(item.quantity, 10) || 0;
-        const freeQty = parseInt(item.freeQuantity, 10) || 0;
+        const qty = parseQty(item.quantity);
+        const freeQty = parseQty(item.freeQuantity);
         if (qty <= 0 && freeQty <= 0) continue;
 
         const product = await tx.product.findUniqueOrThrow({ where: { id: item.productId } });
-        if (qty > 0 && product.currentStock < qty) {
+        assertQtyAllowed(product, qty, freeQty);
+        if (qty > 0 && product.currentStock + QTY_EPS < qty) {
           throw new Error(`Insufficient warehouse regular stock for "${product.name}". Available: ${product.currentStock} ${product.unit}, requested: ${qty}`);
         }
-        if (freeQty > 0 && product.freeStock < freeQty) {
+        if (freeQty > 0 && product.freeStock + QTY_EPS < freeQty) {
           throw new Error(`Insufficient warehouse free issue stock for "${product.name}". Available: ${product.freeStock} ${product.unit}, requested: ${freeQty}`);
         }
       }
@@ -2551,8 +2612,8 @@ app.post('/api/lorries/:id/load', async (req: Request, res: Response) => {
 
       // Transfer stock from warehouse to lorry
       for (const item of items) {
-        const qty = parseInt(item.quantity, 10) || 0;
-        const freeQty = parseInt(item.freeQuantity, 10) || 0;
+        const qty = parseQty(item.quantity);
+        const freeQty = parseQty(item.freeQuantity);
         if (qty <= 0 && freeQty <= 0) continue;
 
         totalLoadedUnits += (qty + freeQty);
@@ -2630,6 +2691,7 @@ app.post('/api/lorries/:id/load', async (req: Request, res: Response) => {
       }
 
       // Update total units count
+      await roundQtyNoise(tx);
       return await tx.lorryLoading.update({
         where: { id: newLoading.id },
         data: { totalLoadedItems: totalLoadedUnits },
@@ -2689,8 +2751,8 @@ app.post('/api/lorries/transfers', async (req: Request, res: Response) => {
 
       // Validate floating stock availability on source lorry
       for (const item of items) {
-        const qty = parseInt(item.quantity, 10) || 0;
-        const freeQty = parseInt(item.freeQuantity, 10) || 0;
+        const qty = parseQty(item.quantity);
+        const freeQty = parseQty(item.freeQuantity);
         if (qty <= 0 && freeQty <= 0) continue;
 
         const currentLorryStock = await tx.lorryStock.findUnique({
@@ -2704,14 +2766,15 @@ app.post('/api/lorries/transfers', async (req: Request, res: Response) => {
         });
 
         const prodName = currentLorryStock?.product?.name || 'Selected product';
+        if (currentLorryStock?.product) assertQtyAllowed(currentLorryStock.product, qty, freeQty);
         const availRegular = currentLorryStock?.quantity || 0;
         const availFree = currentLorryStock?.freeQuantity || 0;
 
-        if (qty > 0 && availRegular < qty) {
+        if (qty > 0 && availRegular + QTY_EPS < qty) {
           throw new Error(`Insufficient regular stock on ${fromLorry.vehicleNumber} for "${prodName}". Available: ${availRegular}, requested to transfer: ${qty}`);
         }
 
-        if (freeQty > 0 && availFree < freeQty) {
+        if (freeQty > 0 && availFree + QTY_EPS < freeQty) {
           throw new Error(`Insufficient free issue stock on ${fromLorry.vehicleNumber} for "${prodName}". Available: ${availFree}, requested to transfer: ${freeQty}`);
         }
       }
@@ -2743,8 +2806,8 @@ app.post('/api/lorries/transfers', async (req: Request, res: Response) => {
 
       // Process items
       for (const item of items) {
-        const qty = parseInt(item.quantity, 10) || 0;
-        const freeQty = parseInt(item.freeQuantity, 10) || 0;
+        const qty = parseQty(item.quantity);
+        const freeQty = parseQty(item.freeQuantity);
         if (qty <= 0 && freeQty <= 0) continue;
 
         // 1. Create transfer line item
@@ -2884,6 +2947,7 @@ app.post('/api/lorries/transfers', async (req: Request, res: Response) => {
         }
       }
 
+      await roundQtyNoise(tx);
       return await tx.lorryTransfer.findUnique({
         where: { id: transferRecord.id },
         include: {
@@ -3099,11 +3163,11 @@ app.post('/api/lorries/:id/bills', async (req: Request, res: Response) => {
       // Validate Lorry floating inventory
       if (Array.isArray(items)) {
         for (const item of items) {
-          const qty = parseInt(item.quantity, 10) || 0;
-          const freeQty = parseInt(item.freeQuantity, 10) || 0;
+          const qty = parseQty(item.quantity);
+          const freeQty = parseQty(item.freeQuantity);
           if (qty <= 0 && freeQty <= 0) continue;
 
-          const totalNeeded = qty + freeQty;
+          const totalNeeded = roundQty(qty + freeQty);
 
           const lorryStock = await tx.lorryStock.findUnique({
             where: {
@@ -3116,11 +3180,12 @@ app.post('/api/lorries/:id/bills', async (req: Request, res: Response) => {
           });
 
           const product = lorryStock?.product || await tx.product.findUniqueOrThrow({ where: { id: item.productId } });
+          assertQtyAllowed(product, qty, freeQty);
           const availableRegular = lorryStock?.quantity || 0;
           const availableFree = lorryStock?.freeQuantity || 0;
           const totalAvailable = availableRegular + availableFree;
 
-          if (totalAvailable < totalNeeded) {
+          if (totalAvailable + QTY_EPS < totalNeeded) {
             throw new Error(
               `Insufficient stock on Lorry ${lorry.vehicleNumber} for "${product.name}". Available in lorry: ${availableRegular} regular + ${availableFree} free (${totalAvailable} total), bill requires: ${qty} sold + ${freeQty} free (${totalNeeded} total)`
             );
@@ -3131,7 +3196,7 @@ app.post('/api/lorries/:id/bills', async (req: Request, res: Response) => {
             : product.unitPrice;
 
           // Line total and invoice subtotal strictly reflect billed units; promotional free units cost Rs. 0.00
-          const lineTotal = itemUnitPrice * qty;
+          const lineTotal = roundMoney(itemUnitPrice * qty);
           subtotal += lineTotal;
 
           orderItemsToCreate.push({
@@ -3145,8 +3210,8 @@ app.post('/api/lorries/:id/bills', async (req: Request, res: Response) => {
           // 1. Deduct from Lorry Floating Stock:
           // Free issue units deduct from freeQuantity bucket first; remainder deducts from regular stock
           const deductFromFree = Math.min(availableFree, freeQty);
-          const freeRemainder = freeQty - deductFromFree;
-          const deductFromRegular = qty + freeRemainder;
+          const freeRemainder = roundQty(freeQty - deductFromFree);
+          const deductFromRegular = roundQty(qty + freeRemainder);
 
           await tx.lorryStock.update({
             where: {
@@ -3182,10 +3247,11 @@ app.post('/api/lorries/:id/bills', async (req: Request, res: Response) => {
       const orderReturnsToCreate: any[] = [];
       if (Array.isArray(returnItems) && returnItems.length > 0) {
         for (const ret of returnItems) {
-          const retQty = parseInt(ret.quantity, 10) || 0;
+          const retQty = parseQty(ret.quantity);
           if (retQty <= 0) continue;
 
           const retProduct = await tx.product.findUniqueOrThrow({ where: { id: ret.productId } });
+          assertQtyAllowed(retProduct, retQty);
 
           // Any warehouse item can be returned (customers may return items from older
           // paper bills issued before this system). When a matching bill exists, the
@@ -3238,7 +3304,7 @@ app.post('/api/lorries/:id/bills', async (req: Request, res: Response) => {
           const retUnitPrice = ret.unitPrice !== undefined && !isNaN(parseFloat(ret.unitPrice)) && parseFloat(ret.unitPrice) >= 0
             ? parseFloat(ret.unitPrice)
             : retProduct.unitPrice;
-          const lineTotal = retQty * retUnitPrice;
+          const lineTotal = roundMoney(retQty * retUnitPrice);
           returnAmount += lineTotal;
           const returnType = ret.returnType === 'RESALE' ? 'RESALE' : 'DAMAGE';
 
@@ -3527,6 +3593,7 @@ app.post('/api/lorries/:id/bills', async (req: Request, res: Response) => {
         });
       }
 
+      await roundQtyNoise(tx);
       return {
         ...newOrder,
         previousBillsSettled: settledReceipts,
@@ -3567,8 +3634,8 @@ app.post('/api/lorries/:id/settle', async (req: Request, res: Response) => {
 
       // Process each returned product
       for (const ret of returns || []) {
-        const returnQty = parseInt(ret.returnedQty, 10) || 0;
-        const returnFreeQty = parseInt(ret.returnedFreeQty, 10) || 0;
+        const returnQty = parseQty(ret.returnedQty);
+        const returnFreeQty = parseQty(ret.returnedFreeQty);
         if (returnQty < 0 && returnFreeQty < 0) continue;
 
         totalReturned += Math.max(0, returnQty);
@@ -3616,7 +3683,7 @@ app.post('/api/lorries/:id/settle', async (req: Request, res: Response) => {
         if (itemLine) {
           const totalDispatched = itemLine.soldQty + (itemLine.freeQty || 0);
           const totalNetLoaded = (itemLine.loadedQty + (itemLine.loadedFreeQty || 0) + (itemLine.transferredInQty || 0) + (itemLine.transferredInFreeQty || 0)) - ((itemLine.transferredOutQty || 0) + (itemLine.transferredOutFreeQty || 0));
-          const discrepancy = totalNetLoaded - (totalDispatched + returnQty + returnFreeQty);
+          const discrepancy = roundQty(totalNetLoaded - (totalDispatched + returnQty + returnFreeQty));
           await tx.lorryLoadingItem.update({
             where: { id: itemLine.id },
             data: {
@@ -3644,6 +3711,8 @@ app.post('/api/lorries/:id/settle', async (req: Request, res: Response) => {
           }
         });
       }
+
+      await roundQtyNoise(tx);
 
       // Mark Loading Sheet as SETTLED
       const settledLoading = await tx.lorryLoading.update({
@@ -4735,17 +4804,18 @@ app.post('/api/orders', async (req: Request, res: Response) => {
       if (Array.isArray(items)) {
         for (const item of items) {
           const product = await tx.product.findUniqueOrThrow({ where: { id: item.productId } });
-          const qty = parseInt(item.quantity, 10) || 0;
-          const freeQty = parseInt(item.freeQuantity, 10) || 0;
-          const totalNeeded = qty + freeQty;
+          const qty = parseQty(item.quantity);
+          const freeQty = parseQty(item.freeQuantity);
+          const totalNeeded = roundQty(qty + freeQty);
 
           if (qty <= 0 && freeQty <= 0) continue;
+          assertQtyAllowed(product, qty, freeQty);
 
           const availableRegular = product.currentStock;
           const availableFree = product.freeStock;
           const totalAvailable = availableRegular + availableFree;
 
-          if (totalAvailable < totalNeeded) {
+          if (totalAvailable + QTY_EPS < totalNeeded) {
             throw new Error(
               `Insufficient warehouse stock for "${product.name}". Available: ${availableRegular} regular + ${availableFree} free (${totalAvailable} total), required: ${qty} sold + ${freeQty} free (${totalNeeded} total)`
             );
@@ -4756,7 +4826,7 @@ app.post('/api/orders', async (req: Request, res: Response) => {
             : product.unitPrice;
 
           // Line total and invoice subtotal strictly reflect billed units; promotional free units cost Rs. 0.00
-          const lineTotal = itemUnitPrice * qty;
+          const lineTotal = roundMoney(itemUnitPrice * qty);
           subtotal += lineTotal;
           totalBilledUnits += qty;
           totalFreeUnits += freeQty;
@@ -4771,8 +4841,8 @@ app.post('/api/orders', async (req: Request, res: Response) => {
 
           // Deduct from Warehouse Stock (Promotional free units consume freeStock first)
           const deductFromFree = Math.min(availableFree, freeQty);
-          const freeRemainder = freeQty - deductFromFree;
-          const deductFromRegular = qty + freeRemainder;
+          const freeRemainder = roundQty(freeQty - deductFromFree);
+          const deductFromRegular = roundQty(qty + freeRemainder);
 
           await tx.product.update({
             where: { id: product.id },
@@ -4817,10 +4887,11 @@ app.post('/api/orders', async (req: Request, res: Response) => {
       const orderReturnsToCreate: any[] = [];
       if (Array.isArray(returnItems) && returnItems.length > 0) {
         for (const ret of returnItems) {
-          const retQty = parseInt(ret.quantity, 10) || 0;
+          const retQty = parseQty(ret.quantity);
           if (retQty <= 0) continue;
 
           const retProduct = await tx.product.findUniqueOrThrow({ where: { id: ret.productId } });
+          assertQtyAllowed(retProduct, retQty);
 
           // Any warehouse item can be returned (customers may return items from older
           // paper bills issued before this system). When a matching bill exists, the
@@ -4871,7 +4942,7 @@ app.post('/api/orders', async (req: Request, res: Response) => {
           const retUnitPrice = ret.unitPrice !== undefined && !isNaN(parseFloat(ret.unitPrice)) && parseFloat(ret.unitPrice) >= 0
             ? parseFloat(ret.unitPrice)
             : retProduct.unitPrice;
-          const retTotal = retQty * retUnitPrice;
+          const retTotal = roundMoney(retQty * retUnitPrice);
           returnAmount += retTotal;
           const returnType = ret.returnType === 'RESALE' ? 'RESALE' : 'DAMAGE';
 
@@ -5137,6 +5208,7 @@ app.post('/api/orders', async (req: Request, res: Response) => {
         }
       }
 
+      await roundQtyNoise(tx);
       return {
         ...createdOrder,
         previousBillsSettled: settledReceipts
@@ -5179,10 +5251,11 @@ app.put('/api/orders/:id/edit', async (req: Request, res: Response) => {
       const newLines: { productId: string; quantity: number; freeQuantity: number; unitPrice: number; lineTotal: number }[] = [];
       const productNames = new Map<string, string>();
       for (const it of items) {
-        const qty = Math.max(0, parseInt(it.quantity, 10) || 0);
-        const freeQty = Math.max(0, parseInt(it.freeQuantity, 10) || 0);
+        const qty = parseQty(it.quantity);
+        const freeQty = parseQty(it.freeQuantity);
         if (qty <= 0 && freeQty <= 0) continue;
         const product = await tx.product.findUniqueOrThrow({ where: { id: String(it.productId) } });
+        assertQtyAllowed(product, qty, freeQty);
         productNames.set(product.id, product.name);
         const price = parseFloat(it.unitPrice);
         const unitPrice = Number.isFinite(price) && price >= 0 ? price : product.unitPrice;
@@ -5213,7 +5286,7 @@ app.put('/api/orders/:id/edit', async (req: Request, res: Response) => {
 
       const billRef = existing.paperBillNumber || existing.orderNumber;
       for (const [productId, d] of diff) {
-        const delta = (d.newSold + d.newFree) - (d.oldSold + d.oldFree);
+        const delta = roundQty((d.newSold + d.newFree) - (d.oldSold + d.oldFree));
         const name = productNames.get(productId)
           || (await tx.product.findUnique({ where: { id: productId }, select: { name: true } }))?.name
           || 'item';
@@ -5226,7 +5299,7 @@ app.put('/api/orders/:id/edit', async (req: Request, res: Response) => {
             });
             const reg = ls?.quantity || 0;
             const free = ls?.freeQuantity || 0;
-            if (reg + free < delta) {
+            if (reg + free + QTY_EPS < delta) {
               throw new Error(`Not enough stock on lorry ${existing.lorry?.vehicleNumber || ''} for "${name}": ${reg + free} available, edit needs ${delta} more.`);
             }
             const fromReg = Math.min(reg, delta);
@@ -5241,7 +5314,7 @@ app.put('/api/orders/:id/edit', async (req: Request, res: Response) => {
             const prod = await tx.product.findUniqueOrThrow({ where: { id: productId } });
             const reg = prod.currentStock || 0;
             const free = prod.freeStock || 0;
-            if (reg + free < delta) {
+            if (reg + free + QTY_EPS < delta) {
               throw new Error(`Not enough warehouse stock for "${name}": ${reg + free} available, edit needs ${delta} more.`);
             }
             const fromReg = Math.min(reg, delta);
@@ -5275,8 +5348,8 @@ app.put('/api/orders/:id/edit', async (req: Request, res: Response) => {
 
         if (activeLoading) {
           const li = activeLoading.items.find(x => x.productId === productId);
-          const soldDelta = d.newSold - d.oldSold;
-          const freeDelta = d.newFree - d.oldFree;
+          const soldDelta = roundQty(d.newSold - d.oldSold);
+          const freeDelta = roundQty(d.newFree - d.oldFree);
           if (li && (soldDelta !== 0 || freeDelta !== 0)) {
             await tx.lorryLoadingItem.update({
               where: { id: li.id },
@@ -5324,6 +5397,7 @@ app.put('/api/orders/:id/edit', async (req: Request, res: Response) => {
       const auditNote = `[Edited by ${editor.fullName} on ${stamp}: Rs. ${existing.netTotal.toFixed(2)} → Rs. ${netTotal.toFixed(2)}]`;
 
       await tx.orderItem.deleteMany({ where: { orderId: id } });
+      await roundQtyNoise(tx);
       return tx.order.update({
         where: { id },
         data: {
@@ -5414,6 +5488,7 @@ app.patch('/api/orders/:id/status', async (req: Request, res: Response) => {
         }
       }
 
+      await roundQtyNoise(tx);
       return await tx.order.update({
         where: { id },
         data: {

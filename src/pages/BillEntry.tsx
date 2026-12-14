@@ -29,6 +29,8 @@ import { useCurrency } from '../context/CurrencyContext';
 import { CustomerModal } from '../components/CustomerModal';
 import { InfoTooltip } from '../components/Tooltip';
 import { useLiveRefresh } from '../hooks/useLiveRefresh';
+import { allowsDecimalQty } from '../utils/weightUnits';
+import { QtyInput } from '../components/QtyInput';
 
 interface BillItemRow {
   productId: string;
@@ -538,6 +540,11 @@ export const BillEntry: React.FC<BillEntryProps> = ({ onViewInvoice, isActive = 
         currentRow.freeQuantity = Math.floor(currentRow.quantity / buyRatio) * getRatio;
       } else if (field === 'productId') {
         currentRow.freeQuantity = 0;
+      }
+
+      if (field === 'productId' && itemInfo && !allowsDecimalQty(itemInfo.unit) && currentRow.quantity % 1 !== 0) {
+        // Switched from a Kg/Litre item to a whole-unit item
+        currentRow.quantity = Math.max(1, Math.floor(currentRow.quantity));
       }
 
       if (field === 'productId' && itemInfo) {
@@ -1312,14 +1319,12 @@ export const BillEntry: React.FC<BillEntryProps> = ({ onViewInvoice, isActive = 
 
                         {/* Paid Qty */}
                         <td className="py-2 px-2 w-24">
-                          <input
-                            type="number"
-                            min="1"
-                            max={itemInfo ? (itemInfo.stock + itemInfo.freeStock) : 9999}
-                            value={item.quantity || ''}
-                            onChange={(e) => updateItemRow(index, 'quantity', parseInt(e.target.value, 10) || 0)}
-                            placeholder="1"
-                            title="Billed / Paid Quantity"
+                          <QtyInput
+                            unit={itemInfo?.unit}
+                            value={item.quantity}
+                            onValueChange={(q) => updateItemRow(index, 'quantity', q)}
+                            placeholder={allowsDecimalQty(itemInfo?.unit) ? '1.5' : '1'}
+                            title={allowsDecimalQty(itemInfo?.unit) ? `Billed quantity in ${itemInfo?.unit} (decimals allowed, e.g. 1.5 = 1 ${itemInfo?.unit} 500)` : 'Billed / Paid Quantity'}
                             required
                             className="w-full bg-white border border-slate-200 rounded-xl px-2 py-2 text-sm font-bold text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-500 text-center font-mono shadow-2xs [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none"
                           />
@@ -1328,12 +1333,11 @@ export const BillEntry: React.FC<BillEntryProps> = ({ onViewInvoice, isActive = 
                         {/* Free Promo */}
                         <td className="py-2 px-2 w-24">
                           <div className="relative">
-                            <input
-                              type="number"
-                              min="0"
-                              max={itemInfo ? (itemInfo.stock + itemInfo.freeStock) : 9999}
-                              value={item.freeQuantity !== undefined ? item.freeQuantity : ''}
-                              onChange={(e) => updateItemRow(index, 'freeQuantity', parseInt(e.target.value, 10) || 0)}
+                            <QtyInput
+                              unit={itemInfo?.unit}
+                              showZero
+                              value={item.freeQuantity}
+                              onValueChange={(q) => updateItemRow(index, 'freeQuantity', q)}
                               placeholder="0"
                               title="Promotional Free Issue (Cost: Rs. 0.00)"
                               className="w-full bg-purple-50/70 border border-purple-200 text-purple-900 rounded-xl px-2 py-2 text-sm font-bold focus:outline-none focus:ring-2 focus:ring-purple-500 text-center font-mono shadow-2xs [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none"
@@ -1494,11 +1498,10 @@ export const BillEntry: React.FC<BillEntryProps> = ({ onViewInvoice, isActive = 
 
                     {/* Return Quantity */}
                     <div className="w-20">
-                      <input
-                        type="number"
-                        min="1"
-                        value={ret.quantity || ''}
-                        onChange={(e) => updateReturnRow(index, 'quantity', parseInt(e.target.value, 10) || 0)}
+                      <QtyInput
+                        unit={prod?.unit}
+                        value={ret.quantity}
+                        onValueChange={(q) => updateReturnRow(index, 'quantity', q)}
                         placeholder="Qty"
                         title="Return Quantity"
                         required

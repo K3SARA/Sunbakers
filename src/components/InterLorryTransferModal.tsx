@@ -13,6 +13,7 @@ import {
 } from 'lucide-react';
 import { Lorry, LorryTransfer, LorryStock } from '../types';
 import { LorryService } from '../services/api';
+import { allowsDecimalQty, formatQty, parseQtyInput } from '../utils/weightUnits';
 
 interface TransferRow {
   productId: string;
@@ -129,9 +130,22 @@ export const InterLorryTransferModal: React.FC<InterLorryTransferModalProps> = (
     setRows(rows.filter((_, idx) => idx !== index));
   };
 
+  const unitOfRow = (productId: string) => sourceLorryStock.find((s) => s.productId === productId)?.product?.unit;
+
+  // Kg / Litre items can move in decimals (1.5 = 1 Kg 500 g); others whole units
+  const updateQty = (index: number, field: 'quantity' | 'freeQuantity', val: string) => {
+    const t = val.replace(',', '.').trim();
+    if (!(allowsDecimalQty(unitOfRow(rows[index].productId)) ? /^\d*\.?\d{0,3}$/ : /^\d*$/).test(t)) return;
+    updateRow(index, field, t);
+  };
+
   const updateRow = (index: number, field: keyof TransferRow, val: any) => {
     const updated = [...rows];
     updated[index] = { ...updated[index], [field]: val };
+    if (field === 'productId' && !allowsDecimalQty(unitOfRow(val))) {
+      const whole = (v: any) => (v === '' || v === undefined ? v : String(Math.floor(parseFloat(String(v)) || 0)));
+      updated[index] = { ...updated[index], quantity: whole(updated[index].quantity), freeQuantity: whole(updated[index].freeQuantity) };
+    }
     setRows(updated);
   };
 
@@ -154,8 +168,8 @@ export const InterLorryTransferModal: React.FC<InterLorryTransferModalProps> = (
       .filter((r) => r.productId)
       .map((r) => ({
         productId: r.productId,
-        quantity: parseInt(String(r.quantity), 10) || 0,
-        freeQuantity: parseInt(String(r.freeQuantity), 10) || 0
+        quantity: parseQtyInput(String(r.quantity ?? ''), unitOfRow(r.productId)),
+        freeQuantity: parseQtyInput(String(r.freeQuantity ?? ''), unitOfRow(r.productId))
       }))
       .filter((r) => r.quantity > 0 || r.freeQuantity > 0);
 
@@ -171,14 +185,14 @@ export const InterLorryTransferModal: React.FC<InterLorryTransferModalProps> = (
       const availPaid = stock?.quantity || 0;
       const availFree = stock?.freeQuantity || 0;
 
-      if (item.quantity > availPaid) {
+      if (item.quantity > availPaid + 0.0005) {
         setErrorMessage(
           `Cannot transfer ${item.quantity} paid units of "${prodName}". ${fromLorry?.vehicleNumber} only has ${availPaid} paid units onboard.`
         );
         return;
       }
 
-      if (item.freeQuantity > availFree) {
+      if (item.freeQuantity > availFree + 0.0005) {
         setErrorMessage(
           `Cannot transfer ${item.freeQuantity} free units of "${prodName}". ${fromLorry?.vehicleNumber} only has ${availFree} free units onboard.`
         );
@@ -375,8 +389,9 @@ export const InterLorryTransferModal: React.FC<InterLorryTransferModalProps> = (
               <div className="space-y-2.5">
                 {rows.map((row, idx) => {
                   const selectedStock = sourceLorryStock.find((s) => s.productId === row.productId);
-                  const maxPaid = selectedStock?.quantity || 0;
-                  const maxFree = selectedStock?.freeQuantity || 0;
+                  const maxPaid = formatQty(selectedStock?.quantity || 0);
+                  const maxFree = formatQty(selectedStock?.freeQuantity || 0);
+                  const decimalQty = allowsDecimalQty(selectedStock?.product?.unit);
 
                   return (
                     <div
@@ -396,7 +411,7 @@ export const InterLorryTransferModal: React.FC<InterLorryTransferModalProps> = (
                           <option value="">-- Choose Floating Item --</option>
                           {sourceLorryStock.map((s) => (
                             <option key={s.productId} value={s.productId}>
-                              {s.product.name} (Max: {s.quantity} paid + {s.freeQuantity || 0} free)
+                              {s.product.name} (Max: {formatQty(s.quantity)} paid + {formatQty(s.freeQuantity || 0)} free{allowsDecimalQty(s.product.unit) ? ` ${s.product.unit}` : ''})
                             </option>
                           ))}
                         </select>
@@ -408,12 +423,12 @@ export const InterLorryTransferModal: React.FC<InterLorryTransferModalProps> = (
                           Paid Qty {row.productId && <span className="text-amber-700">(Max {maxPaid})</span>}
                         </label>
                         <input
-                          type="number"
-                          min={0}
-                          max={maxPaid}
+                          type="text"
+                          inputMode={decimalQty ? 'decimal' : 'numeric'}
                           value={row.quantity}
-                          onChange={(e) => updateRow(idx, 'quantity', e.target.value)}
-                          placeholder="0"
+                          onChange={(e) => updateQty(idx, 'quantity', e.target.value)}
+                          placeholder={decimalQty ? '1.5' : '0'}
+                          title={decimalQty ? `Quantity in ${selectedStock?.product?.unit} (1.5 = 1 ${selectedStock?.product?.unit} 500)` : undefined}
                           className="w-full px-3 py-2 bg-white border border-slate-200 rounded-xl text-xs font-mono font-bold text-slate-900 focus:outline-hidden focus:border-indigo-500"
                         />
                       </div>
@@ -424,11 +439,10 @@ export const InterLorryTransferModal: React.FC<InterLorryTransferModalProps> = (
                           Free Qty {row.productId && <span className="text-indigo-700">(Max {maxFree})</span>}
                         </label>
                         <input
-                          type="number"
-                          min={0}
-                          max={maxFree}
+                          type="text"
+                          inputMode={decimalQty ? 'decimal' : 'numeric'}
                           value={row.freeQuantity}
-                          onChange={(e) => updateRow(idx, 'freeQuantity', e.target.value)}
+                          onChange={(e) => updateQty(idx, 'freeQuantity', e.target.value)}
                           placeholder="0"
                           className="w-full px-3 py-2 bg-white border border-slate-200 rounded-xl text-xs font-mono font-semibold text-indigo-700 focus:outline-hidden focus:border-indigo-500"
                         />

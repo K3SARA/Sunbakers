@@ -13,6 +13,11 @@ import { Lorry, LorryLoading, ExpenseCategory, LorryTransfer } from '../types';
 import { LorryService, ExpenseService } from '../services/api';
 import { useCurrency } from '../context/CurrencyContext';
 import { useLiveRefresh } from '../hooks/useLiveRefresh';
+import { QtyInput } from '../components/QtyInput';
+import { formatQty } from '../utils/weightUnits';
+
+// Kg / Litre items can be partly sold (8.5 Kg left): keep sums free of float noise
+const roundQ = (n: number) => Math.round(n * 1000) / 1000;
 import { InterLorryTransferModal } from '../components/InterLorryTransferModal';
 import { InterLorryTransferPrintModal } from '../components/InterLorryTransferPrintModal';
 
@@ -102,11 +107,11 @@ export const LorrySettlement: React.FC<LorrySettlementProps> = ({ isActive }) =>
           const trfIn = (item.transferredInQty || 0) + (item.transferredInFreeQty || 0);
           const trfOut = (item.transferredOutQty || 0) + (item.transferredOutFreeQty || 0);
           const totalNetLoaded = Math.max(0, (item.loadedQty + (item.loadedFreeQty || 0) + trfIn) - trfOut);
-          const expected = Math.max(0, totalNetLoaded - totalOutflow);
+          const expected = roundQ(Math.max(0, totalNetLoaded - totalOutflow));
           
           const netRegularAvailable = Math.max(0, (item.loadedQty + (item.transferredInQty || 0) - (item.transferredOutQty || 0)) - item.soldQty);
-          const retRegular = Math.min(expected, netRegularAvailable);
-          const retFree = Math.max(0, expected - retRegular);
+          const retRegular = roundQ(Math.min(expected, netRegularAvailable));
+          const retFree = roundQ(Math.max(0, expected - retRegular));
           return {
             productId: item.productId,
             productName: item.product.name,
@@ -155,8 +160,8 @@ export const LorrySettlement: React.FC<LorrySettlementProps> = ({ isActive }) =>
 
   const calculateTotalDiscrepancy = () => {
     return returnRows.reduce((acc, r) => {
-      const diff = r.expectedRemaining - (r.returnedQty || 0);
-      return acc + (diff > 0 ? diff : 0);
+      const diff = roundQ(r.expectedRemaining - (r.returnedQty || 0));
+      return roundQ(acc + (diff > 0 ? diff : 0));
     }, 0);
   };
 
@@ -388,8 +393,8 @@ export const LorrySettlement: React.FC<LorrySettlementProps> = ({ isActive }) =>
                 </thead>
                 <tbody className="divide-y divide-slate-100">
                   {returnRows.map((row, index) => {
-                    const diff = row.expectedRemaining - (row.returnedQty || 0);
-                    const netTransfer = (row.transferredInQty + row.transferredInFreeQty) - (row.transferredOutQty + row.transferredOutFreeQty);
+                    const diff = roundQ(row.expectedRemaining - (row.returnedQty || 0));
+                    const netTransfer = roundQ((row.transferredInQty + row.transferredInFreeQty) - (row.transferredOutQty + row.transferredOutFreeQty));
 
                     return (
                       <tr key={row.productId} className="hover:bg-slate-50/70 transition-colors">
@@ -397,9 +402,9 @@ export const LorrySettlement: React.FC<LorrySettlementProps> = ({ isActive }) =>
                           {row.productName}
                         </td>
                         <td className="py-3 px-3 text-center font-mono font-semibold text-slate-700">
-                          {row.loadedQty} {row.unit}
+                          {formatQty(row.loadedQty)} {row.unit}
                           {row.loadedFreeQty > 0 && (
-                            <span className="text-[10px] text-blue-600 block">+{row.loadedFreeQty} free</span>
+                            <span className="text-[10px] text-blue-600 block">+{formatQty(row.loadedFreeQty)} free</span>
                           )}
                         </td>
                         <td className="py-3 px-3 text-center font-mono text-xs">
@@ -408,49 +413,48 @@ export const LorrySettlement: React.FC<LorrySettlementProps> = ({ isActive }) =>
                               className="inline-flex items-center px-2 py-0.5 rounded-md bg-emerald-50 text-emerald-700 border border-emerald-200/80 font-bold"
                               title={`Received ${row.transferredInQty} paid + ${row.transferredInFreeQty} free from another lorry`}
                             >
-                              +{netTransfer} Recv
+                              +{formatQty(netTransfer)} Recv
                             </span>
                           ) : netTransfer < 0 ? (
                             <span
                               className="inline-flex items-center px-2 py-0.5 rounded-md bg-amber-50 text-amber-700 border border-amber-200/80 font-bold"
                               title={`Handed over ${row.transferredOutQty} paid + ${row.transferredOutFreeQty} free to another lorry`}
                             >
-                              {netTransfer} Sent
+                              {formatQty(netTransfer)} Sent
                             </span>
                           ) : (
                             <span className="text-slate-300 font-sans">—</span>
                           )}
                         </td>
                         <td className="py-3 px-3 text-center font-mono font-bold text-emerald-600">
-                          {row.soldQty} {row.unit}
+                          {formatQty(row.soldQty)} {row.unit}
                         </td>
                         <td className="py-3 px-3 text-center font-mono font-semibold text-blue-600">
                           {row.freeQty > 0 ? (
                             <span className="px-2 py-0.5 bg-blue-50 text-blue-700 rounded-md">
-                              +{row.freeQty} {row.unit}
+                              +{formatQty(row.freeQty)} {row.unit}
                             </span>
                           ) : (
                             <span className="text-slate-400">0</span>
                           )}
                         </td>
                         <td className="py-3 px-3 text-center font-mono font-bold text-slate-800">
-                          {row.expectedRemaining} {row.unit}
+                          {formatQty(row.expectedRemaining)} {row.unit}
                         </td>
                         <td className="py-3 px-3 text-center">
-                          <input
-                            type="number"
-                            min="0"
-                            max={Math.max(row.loadedQty, row.expectedRemaining)}
+                          <QtyInput
+                            unit={row.unit}
+                            showZero
                             value={row.returnedQty}
-                            onChange={(e) => updateReturnedQty(index, parseInt(e.target.value, 10) || 0)}
+                            onValueChange={(q) => updateReturnedQty(index, q)}
                             className="w-20 sm:w-24 text-center bg-slate-50 border border-slate-200 rounded-xl px-2 py-1 font-mono font-bold text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-500"
                           />
                         </td>
                         <td className="py-3 px-3 text-right font-mono font-bold">
                           {diff > 0 ? (
-                            <span className="text-rose-600">-{diff} {row.unit}</span>
+                            <span className="text-rose-600">-{formatQty(diff)} {row.unit}</span>
                           ) : diff < 0 ? (
-                            <span className="text-amber-600">+{Math.abs(diff)}</span>
+                            <span className="text-amber-600">+{formatQty(Math.abs(diff))}</span>
                           ) : (
                             <span className="text-emerald-600">0</span>
                           )}

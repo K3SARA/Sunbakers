@@ -52,6 +52,11 @@ import { CustomerPaymentModal } from '../components/CustomerPaymentModal';
 import { CustomerReceiptModal } from '../components/CustomerReceiptModal';
 import { RepDirectReturnModal } from '../components/RepDirectReturnModal';
 import { useLiveRefresh } from '../hooks/useLiveRefresh';
+import { QtyInput } from '../components/QtyInput';
+import { parseQtyInput } from '../utils/weightUnits';
+
+// Kg / Litre quantities can be decimals: keep step results free of float noise (1.3 - 1 = 0.3)
+const roundQty = (n: number) => Math.round(n * 1000) / 1000;
 
 interface CartItem {
   productId: string;
@@ -956,7 +961,7 @@ export const RepBilling: React.FC<RepBillingProps> = ({
     setCart(prev => {
       const existing = prev.find(i => i.productId === product.id);
       if (existing) {
-        const nextQty = existing.quantity + qty;
+        const nextQty = roundQty(existing.quantity + qty);
         if (nextQty <= 0) {
           return prev.filter(i => i.productId !== product.id);
         }
@@ -1007,7 +1012,7 @@ export const RepBilling: React.FC<RepBillingProps> = ({
       prev
         .map(i => {
           if (i.productId === productId) {
-            const next = i.quantity + delta;
+            const next = roundQty(i.quantity + delta);
             return next > 0 ? { ...i, quantity: next, freeQuantity: calcFree(next) } : null;
           }
           return i;
@@ -1124,7 +1129,7 @@ export const RepBilling: React.FC<RepBillingProps> = ({
       alert('Please select a product to return.');
       return;
     }
-    const qty = parseInt(returnQty as any, 10) || 0;
+    const qty = parseQtyInput(returnQty, prod.unit);
     if (qty <= 0) {
       alert('Please enter a valid return quantity greater than 0.');
       return;
@@ -1173,7 +1178,7 @@ export const RepBilling: React.FC<RepBillingProps> = ({
       prev
         .map(i => {
           if (i.id === id) {
-            const next = i.quantity + delta;
+            const next = roundQty(i.quantity + delta);
             return next > 0 ? { ...i, quantity: next } : null;
           }
           return i;
@@ -1186,7 +1191,7 @@ export const RepBilling: React.FC<RepBillingProps> = ({
     setReturnItems(prev =>
       prev.map(i => {
         if (i.id === id) {
-          return { ...i, quantity: Math.max(1, qty) };
+          return { ...i, quantity: Math.max(0, qty) };
         }
         return i;
       })
@@ -2243,22 +2248,17 @@ export const RepBilling: React.FC<RepBillingProps> = ({
                               >
                                 -
                               </button>
-                              <input
-                                type="number"
-                                min="1"
-                                step="1"
-                                value={item.quantity === 0 ? '' : item.quantity}
-                                onChange={(e) => {
-                                  const val = e.target.value === '' ? 0 : parseInt(e.target.value, 10);
-                                  setCartItemQty(item.productId, isNaN(val) ? 0 : Math.max(0, val));
-                                }}
+                              <QtyInput
+                                unit={item.unit}
+                                value={item.quantity}
+                                onValueChange={(q) => setCartItemQty(item.productId, q)}
                                 onBlur={() => {
                                   if (!item.quantity || item.quantity <= 0) {
                                     setCartItemQty(item.productId, 1);
                                   }
                                 }}
                                 onFocus={(e) => e.target.select()}
-                                className="w-10 h-6 bg-transparent text-center font-mono font-bold text-xs text-slate-900 focus:outline-none focus:ring-1 focus:ring-blue-500 [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none"
+                                className="w-12 h-6 bg-transparent text-center font-mono font-bold text-xs text-slate-900 focus:outline-none focus:ring-1 focus:ring-blue-500 [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none"
                               />
                               <button
                                 type="button"
@@ -2607,22 +2607,17 @@ export const RepBilling: React.FC<RepBillingProps> = ({
                                 >
                                   -
                                 </button>
-                                <input
-                                  type="number"
-                                  min="1"
-                                  step="1"
-                                  value={ret.quantity === 0 ? '' : ret.quantity}
-                                  onChange={(e) => {
-                                    const val = e.target.value === '' ? 0 : parseInt(e.target.value, 10);
-                                    setReturnItemQty(ret.id, isNaN(val) ? 0 : Math.max(0, val));
-                                  }}
+                                <QtyInput
+                                  unit={ret.unit}
+                                  value={ret.quantity}
+                                  onValueChange={(q) => setReturnItemQty(ret.id, q)}
                                   onBlur={() => {
                                     if (!ret.quantity || ret.quantity <= 0) {
                                       setReturnItemQty(ret.id, 1);
                                     }
                                   }}
                                   onFocus={(e) => e.target.select()}
-                                  className="w-11 h-7 bg-transparent text-center font-mono font-bold text-xs text-rose-600 focus:outline-none focus:ring-1 focus:ring-rose-500 [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none"
+                                  className="w-12 h-7 bg-transparent text-center font-mono font-bold text-xs text-rose-600 focus:outline-none focus:ring-1 focus:ring-rose-500 [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none"
                                 />
                                 <button
                                   type="button"
@@ -2915,23 +2910,18 @@ export const RepBilling: React.FC<RepBillingProps> = ({
                           >
                             -
                           </button>
-                          <input
-                            type="number"
-                            min="1"
-                            step="1"
-                            value={inCart.quantity === 0 ? '' : inCart.quantity}
+                          <QtyInput
+                            unit={product.unit}
+                            value={inCart.quantity}
                             onClick={(e) => e.stopPropagation()}
-                            onChange={(e) => {
-                              const val = e.target.value === '' ? 0 : parseInt(e.target.value, 10);
-                              setCartItemQty(product.id, isNaN(val) ? 0 : Math.max(0, val));
-                            }}
+                            onValueChange={(q) => setCartItemQty(product.id, q)}
                             onBlur={() => {
                               if (!inCart.quantity || inCart.quantity <= 0) {
                                 setCartItemQty(product.id, 1);
                               }
                             }}
                             onFocus={(e) => e.target.select()}
-                            className="w-11 h-7 bg-transparent text-center font-mono font-bold text-xs text-blue-900 focus:outline-none focus:bg-white focus:rounded focus:ring-1 focus:ring-blue-500 [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none"
+                            className="w-12 h-7 bg-transparent text-center font-mono font-bold text-xs text-blue-900 focus:outline-none focus:bg-white focus:rounded focus:ring-1 focus:ring-blue-500 [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none"
                           />
                           <button
                             type="button"
@@ -3785,25 +3775,21 @@ export const RepBilling: React.FC<RepBillingProps> = ({
                   <div className="flex items-center bg-slate-100 border border-slate-200 rounded-xl p-1">
                     <button
                       type="button"
-                      onClick={() => setReturnQty(Math.max(1, returnQty - 1))}
+                      onClick={() => setReturnQty(returnQty - 1 > 0 ? roundQty(returnQty - 1) : returnQty)}
                       className="w-8 h-8 bg-white rounded-lg flex items-center justify-center font-bold text-slate-700 text-sm shadow-2xs hover:bg-slate-50 active:scale-95 transition cursor-pointer"
                     >
                       -
                     </button>
-                    <input
-                      type="number"
-                      min="1"
-                      step="1"
-                      value={returnQty === 0 ? '' : returnQty}
-                      onChange={(e) => {
-                        const val = parseInt(e.target.value, 10);
-                        setReturnQty(isNaN(val) ? 1 : Math.max(1, val));
-                      }}
+                    <QtyInput
+                      unit={eligibleReturnProducts.find(p => p.id === returnSelectedProductId)?.unit}
+                      value={returnQty}
+                      onValueChange={(q) => setReturnQty(q)}
+                      onBlur={() => { if (!returnQty || returnQty <= 0) setReturnQty(1); }}
                       className="w-full bg-transparent text-center font-mono font-bold text-sm text-slate-900 focus:outline-none [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none"
                     />
                     <button
                       type="button"
-                      onClick={() => setReturnQty(returnQty + 1)}
+                      onClick={() => setReturnQty(roundQty(returnQty + 1))}
                       className="w-8 h-8 bg-white rounded-lg flex items-center justify-center font-bold text-slate-700 text-sm shadow-2xs hover:bg-slate-50 active:scale-95 transition cursor-pointer"
                     >
                       +

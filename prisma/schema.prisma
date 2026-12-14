@@ -101,8 +101,8 @@ model LorryStock {
   lorry     Lorry    @relation(fields: [lorryId], references: [id], onDelete: Cascade)
   productId String
   product   Product  @relation(fields: [productId], references: [id], onDelete: Cascade)
-  quantity     Int      @default(0) // Regular floating stock
-  freeQuantity Int      @default(0) // Free issue floating stock (Cost = 0)
+  quantity     Float      @default(0) // Regular floating stock
+  freeQuantity Float      @default(0) // Free issue floating stock (Cost = 0)
   updatedAt    DateTime @updatedAt
 
   @@unique([lorryId, productId])
@@ -118,10 +118,10 @@ model LorryLoading {
   date               DateTime  @default(now())
   status             String    @default("LOADED") // LOADED, IN_TRANSIT, SETTLED
   notes              String?
-  totalLoadedItems   Int       @default(0)
-  totalSoldItems     Int       @default(0)
-  totalFreeItems     Int       @default(0) // Promotional free units given
-  totalReturnedItems Int       @default(0)
+  totalLoadedItems   Float       @default(0)
+  totalSoldItems     Float       @default(0)
+  totalFreeItems     Float       @default(0) // Promotional free units given
+  totalReturnedItems Float       @default(0)
   totalSalesAmount   Float     @default(0.0)
   cashCollected      Float     @default(0.0)
   creditGiven        Float     @default(0.0)
@@ -139,17 +139,17 @@ model LorryLoadingItem {
   loading        LorryLoading @relation(fields: [loadingId], references: [id], onDelete: Cascade)
   productId      String
   product        Product      @relation(fields: [productId], references: [id])
-  loadedQty             Int // Morning loaded qty (regular)
-  loadedFreeQty         Int          @default(0) // Morning loaded qty (free issue)
-  transferredOutQty     Int          @default(0) // Transferred to another lorry (regular)
-  transferredOutFreeQty Int          @default(0) // Transferred to another lorry (free promo)
-  transferredInQty      Int          @default(0) // Received from another lorry (regular)
-  transferredInFreeQty  Int          @default(0) // Received from another lorry (free promo)
-  soldQty               Int          @default(0) // Sum of sales recorded via paper bills
-  freeQty               Int          @default(0) // Free promotional units issued
-  returnedQty           Int          @default(0) // Returned back to warehouse at settlement (regular)
-  returnedFreeQty       Int          @default(0) // Returned back to warehouse at settlement (free issue)
-  discrepancyQty        Int          @default(0) // Difference (loaded - sold - free - returned)
+  loadedQty             Float // Morning loaded qty (regular)
+  loadedFreeQty         Float          @default(0) // Morning loaded qty (free issue)
+  transferredOutQty     Float          @default(0) // Transferred to another lorry (regular)
+  transferredOutFreeQty Float          @default(0) // Transferred to another lorry (free promo)
+  transferredInQty      Float          @default(0) // Received from another lorry (regular)
+  transferredInFreeQty  Float          @default(0) // Received from another lorry (free promo)
+  soldQty               Float          @default(0) // Sum of sales recorded via paper bills
+  freeQty               Float          @default(0) // Free promotional units issued
+  returnedQty           Float          @default(0) // Returned back to warehouse at settlement (regular)
+  returnedFreeQty       Float          @default(0) // Returned back to warehouse at settlement (free issue)
+  discrepancyQty        Float          @default(0) // Difference (loaded - sold - free - returned)
 }
 
 // --------------------------------------------------------
@@ -226,8 +226,8 @@ model OrderItem {
   order        Order   @relation(fields: [orderId], references: [id], onDelete: Cascade)
   productId    String
   product      Product @relation(fields: [productId], references: [id])
-  quantity     Int // Billed / Paid quantity
-  freeQuantity Int     @default(0) // Free issues given on promotion
+  quantity     Float // Billed / Paid quantity
+  freeQuantity Float     @default(0) // Free issues given on promotion
   unitPrice    Float
   lineTotal    Float
 }
@@ -238,7 +238,7 @@ model OrderReturn {
   order             Order    @relation(fields: [orderId], references: [id], onDelete: Cascade)
   productId         String
   product           Product  @relation(fields: [productId], references: [id])
-  quantity          Int // Returned quantity
+  quantity          Float // Returned quantity
   unitPrice         Float // Credit rate per unit
   total             Float // Line total (quantity * unitPrice)
   returnType        String   @default("DAMAGE") // "DAMAGE" (market return/expired) or "RESALE" (good condition)
@@ -625,8 +625,8 @@ model LorryTransferItem {
   transfer     LorryTransfer @relation(fields: [transferId], references: [id], onDelete: Cascade)
   productId    String
   product      Product       @relation(fields: [productId], references: [id])
-  quantity     Int           @default(0) // Regular paid units transferred
-  freeQuantity Int           @default(0) // Free promo units transferred
+  quantity     Float           @default(0) // Regular paid units transferred
+  freeQuantity Float           @default(0) // Free promo units transferred
 }
 
 

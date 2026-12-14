@@ -3,6 +3,7 @@ import { AlertCircle, Loader2, Pencil, Plus, Trash2, X } from 'lucide-react';
 import { Order, Product } from '../types';
 import { OrderService, ProductService } from '../services/api';
 import { useCurrency } from '../context/CurrencyContext';
+import { allowsDecimalQty, parseQtyInput } from '../utils/weightUnits';
 
 /**
  * Admin-only bill editor: change items, quantities, free units, prices and the
@@ -71,7 +72,16 @@ export const BillEditModal: React.FC<BillEditModalProps> = ({ order, editorUserI
     [productById]
   );
 
-  const subtotal = lines.reduce((a, l) => a + Math.max(0, Math.floor(num(l.quantity))) * Math.max(0, num(l.unitPrice)), 0);
+  // Kg / Litre items take decimals (1.5 = 1 Kg 500 g); other items whole units
+  const unitOf = (l: EditLine) => productById.get(l.productId)?.unit;
+  const qtyOf = (l: EditLine, v: string) => parseQtyInput(v, unitOf(l));
+  const qtyChange = (l: EditLine, field: 'quantity' | 'freeQuantity', v: string) => {
+    const t = v.replace(',', '.').trim();
+    if (!(allowsDecimalQty(unitOf(l)) ? /^\d*\.?\d{0,3}$/ : /^\d*$/).test(t)) return;
+    updateLine(l.key, { [field]: t });
+  };
+
+  const subtotal = lines.reduce((a, l) => a + qtyOf(l, l.quantity) * Math.max(0, num(l.unitPrice)), 0);
   const rawDiscount = discountType === 'PERCENT'
     ? (subtotal * Math.min(100, Math.max(0, num(discountValue)))) / 100
     : Math.max(0, num(discountValue));
@@ -89,8 +99,11 @@ export const BillEditModal: React.FC<BillEditModalProps> = ({ order, editorUserI
 
   const handleProductChange = (key: string, productId: string) => {
     const p = productById.get(productId);
+    const line = lines.find((l) => l.key === key);
+    const whole = (v?: string) => String(Math.floor(num(v || '0')));
     updateLine(key, {
       productId,
+      ...(line && p && !allowsDecimalQty(p.unit) ? { quantity: whole(line.quantity), freeQuantity: whole(line.freeQuantity) } : {}),
       unitPrice: p ? String(Math.max(0, p.unitPrice * (1 - (p.discountPercent || 0) / 100))) : '0'
     });
   };
@@ -104,8 +117,8 @@ export const BillEditModal: React.FC<BillEditModalProps> = ({ order, editorUserI
       .filter((l) => l.productId)
       .map((l) => ({
         productId: l.productId,
-        quantity: Math.max(0, Math.floor(num(l.quantity))),
-        freeQuantity: Math.max(0, Math.floor(num(l.freeQuantity))),
+        quantity: qtyOf(l, l.quantity),
+        freeQuantity: qtyOf(l, l.freeQuantity),
         unitPrice: Math.max(0, num(l.unitPrice))
       }))
       .filter((l) => l.quantity > 0 || l.freeQuantity > 0);
@@ -184,7 +197,8 @@ export const BillEditModal: React.FC<BillEditModalProps> = ({ order, editorUserI
               </thead>
               <tbody>
                 {lines.map((l) => {
-                  const amount = Math.max(0, Math.floor(num(l.quantity))) * Math.max(0, num(l.unitPrice));
+                  const amount = qtyOf(l, l.quantity) * Math.max(0, num(l.unitPrice));
+                  const decimalQty = allowsDecimalQty(unitOf(l));
                   return (
                     <tr key={l.key} className="border-b border-slate-100 last:border-0">
                       <td className="py-1.5 px-3">
@@ -203,17 +217,18 @@ export const BillEditModal: React.FC<BillEditModalProps> = ({ order, editorUserI
                       </td>
                       <td className="py-1.5 px-3">
                         <input
-                          type="number" min="0" step="1" inputMode="numeric"
+                          type="text" inputMode={decimalQty ? 'decimal' : 'numeric'}
                           value={l.quantity}
-                          onChange={(e) => updateLine(l.key, { quantity: e.target.value })}
+                          onChange={(e) => qtyChange(l, 'quantity', e.target.value)}
+                          title={decimalQty ? `Quantity in ${unitOf(l)} (1.5 = 1 ${unitOf(l)} 500)` : 'Quantity'}
                           className="w-full text-right bg-white border border-slate-200 rounded-lg px-2 py-1.5 text-xs focus:outline-none focus:ring-2 focus:ring-blue-500"
                         />
                       </td>
                       <td className="py-1.5 px-3">
                         <input
-                          type="number" min="0" step="1" inputMode="numeric"
+                          type="text" inputMode={decimalQty ? 'decimal' : 'numeric'}
                           value={l.freeQuantity}
-                          onChange={(e) => updateLine(l.key, { freeQuantity: e.target.value })}
+                          onChange={(e) => qtyChange(l, 'freeQuantity', e.target.value)}
                           className="w-full text-right bg-white border border-slate-200 rounded-lg px-2 py-1.5 text-xs focus:outline-none focus:ring-2 focus:ring-blue-500"
                         />
                       </td>
