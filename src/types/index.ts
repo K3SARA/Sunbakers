@@ -664,6 +664,8 @@ export interface LorryWiseSummary {
   totalAllSales: number;
   totalCashSales: number;
   totalCreditSale: number;
+  /** Old dues (earlier bills) collected on this lorry's trips */
+  duesCollected: number;
   cashRatio: number;
   totalSoldItems: number;
 }
@@ -673,6 +675,7 @@ export interface LorryPerformanceReport {
     totalAllSales: number;
     totalCashSales: number;
     totalCreditSale: number;
+    totalDuesCollected: number;
     totalLoadedItems: number;
     totalSoldItems: number;
     totalFreeItems: number;
@@ -682,9 +685,15 @@ export interface LorryPerformanceReport {
   };
   lorrySummaries: LorryWiseSummary[];
   loadings: (LorryLoading & {
+    /** Bills of this trip: from this loading until the lorry's next loading */
     totalAllSales: number;
+    /** Paid on the bill when it was made (cash or cheque) */
     totalCashSales: number;
+    /** Left unpaid on the bill when it was made */
     totalCreditSale: number;
+    duesCollected: number;
+    billsCount: number;
+    tripEnd: string | null;
   })[];
 }
 

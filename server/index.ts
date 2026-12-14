@@ -5736,6 +5736,69 @@ app.get('/api/reports/dashboard-stats', async (req: Request, res: Response) => {
   }
 });
 
+// ---- Trip money for loading sheets ----
+// A loading's trip runs from its loading time until the same lorry's next loading.
+// Bill value is split the way it was settled when the bill was made: later collections raise
+// paidAmount/cashReceived and add allocations, so those are taken back out.
+const splitBillAtBilling = (o: { netTotal: number | null; paidAmount: number | null; cashReceived: number | null; paymentMethod: string | null; allocations: { amount: number }[] }) => {
+  const net = o.netTotal || 0;
+  if (o.paymentMethod === 'CHEQUE') return { paid: net, credit: 0 };
+  const paidNow = Math.min(net, Math.max(o.paidAmount || 0, o.cashReceived || 0));
+  const later = o.allocations.reduce((s, a) => s + (a.amount || 0), 0);
+  const paid = roundMoney(Math.max(0, paidNow - later));
+  return { paid, credit: roundMoney(Math.max(0, net - paid)) };
+};
+
+async function loadTripMoney(loads: { id: string; lorryId: string; date: Date }[]) {
+  const result = new Map<string, { tripEnd: Date | null; billsCount: number; totalSales: number; paidOnBills: number; creditSales: number; duesCollected: number }>();
+  if (loads.length === 0) return result;
+  const lorryIds = [...new Set(loads.map(l => l.lorryId))];
+  const since = new Date(Math.min(...loads.map(l => new Date(l.date).getTime())));
+  const [allLoads, orders, payments] = await Promise.all([
+    prisma.lorryLoading.findMany({ where: { lorryId: { in: lorryIds }, date: { gte: since } }, select: { id: true, lorryId: true, date: true }, orderBy: { date: 'asc' } }),
+    prisma.order.findMany({
+      where: { lorryId: { in: lorryIds }, status: { not: 'CANCELLED' }, createdAt: { gte: since } },
+      select: { id: true, lorryId: true, createdAt: true, netTotal: true, paidAmount: true, cashReceived: true, paymentMethod: true, allocations: { select: { amount: true } } }
+    }),
+    prisma.customerPayment.findMany({
+      where: { lorryId: { in: lorryIds }, createdAt: { gte: since } },
+      select: { lorryId: true, createdAt: true, amount: true, paymentMethod: true, chequeStatus: true, allocations: { select: { orderId: true } } }
+    })
+  ]);
+  const chequeBillIds = new Set(orders.filter(o => o.paymentMethod === 'CHEQUE').map(o => o.id));
+
+  for (const load of loads) {
+    const start = new Date(load.date).getTime();
+    const next = allLoads.find(x => x.lorryId === load.lorryId && new Date(x.date).getTime() > start);
+    const end = next ? new Date(next.date).getTime() : Infinity;
+    const inTrip = (d: Date, lorryId: string | null) => lorryId === load.lorryId && new Date(d).getTime() >= start && new Date(d).getTime() < end;
+
+    const tripBills = orders.filter(o => inTrip(o.createdAt, o.lorryId));
+    let totalSales = 0, paidOnBills = 0, creditSales = 0;
+    for (const o of tripBills) {
+      const split = splitBillAtBilling(o);
+      totalSales += o.netTotal || 0;
+      paidOnBills += split.paid;
+      creditSales += split.credit;
+    }
+    // Money collected for earlier bills on this trip (cheques taken on the bill itself are not dues)
+    const duesCollected = payments
+      .filter(p => inTrip(p.createdAt, p.lorryId) && p.chequeStatus !== 'BOUNCED')
+      .filter(p => !(p.paymentMethod === 'CHEQUE' && p.allocations.length > 0 && p.allocations.every(a => chequeBillIds.has(a.orderId))))
+      .reduce((s, p) => s + (p.amount || 0), 0);
+
+    result.set(load.id, {
+      tripEnd: next ? next.date : null,
+      billsCount: tripBills.length,
+      totalSales: roundMoney(totalSales),
+      paidOnBills: roundMoney(paidOnBills),
+      creditSales: roundMoney(creditSales),
+      duesCollected: roundMoney(duesCollected)
+    });
+  }
+  return result;
+}
+
 // Lorry Performance & Settlement Report with date filtering
 app.get('/api/reports/lorry-performance', async (req: Request, res: Response) => {
   try {
@@ -5749,7 +5812,7 @@ app.get('/api/reports/lorry-performance', async (req: Request, res: Response) =>
       orderWhere.createdAt = { gte, lte };
     }
 
-    const [loadings, lorries, orders] = await Promise.all([
+    const [loadings, lorries] = await Promise.all([
       prisma.lorryLoading.findMany({
         where: loadingWhere,
         include: {
@@ -5762,59 +5825,35 @@ app.get('/api/reports/lorry-performance', async (req: Request, res: Response) =>
       prisma.lorry.findMany({
         include: { route: true },
         orderBy: { vehicleNumber: 'asc' }
-      }),
-      prisma.order.findMany({
-        where: orderWhere,
-        select: {
-          id: true,
-          lorryId: true,
-          netTotal: true,
-          cashReceived: true,
-          createdAt: true
-        }
       })
     ]);
 
-    // Compute sales, cash, credit for each loading sheet
+    // Each loading's money comes from its own trip: from the loading until the same lorry's next
+    // loading. (Matching by calendar day gave every loading of a lorry that day the whole day's bills.)
+    const trips = await loadTripMoney(loadings.map(l => ({ id: l.id, lorryId: l.lorryId, date: l.date })));
+
     const enrichedLoadings = loadings.map(load => {
-      const loadDateStr = new Date(load.date).toISOString().slice(0, 10);
-      const matchingOrders = orders.filter(o =>
-        o.lorryId === load.lorryId &&
-        new Date(o.createdAt).toISOString().slice(0, 10) === loadDateStr
-      );
-
-      const ordersTotal = matchingOrders.reduce((acc, o) => acc + (o.netTotal || 0), 0);
-      const ordersCash = matchingOrders.reduce((acc, o) => acc + Math.min(o.netTotal || 0, o.cashReceived || 0), 0);
-
-      const totalAllSales = Math.max(load.totalSalesAmount || 0, ordersTotal);
-      const totalCashSales = load.cashCollected > 0 ? load.cashCollected : ordersCash;
-      const totalCreditSale = load.creditGiven > 0 ? load.creditGiven : Math.max(0, totalAllSales - totalCashSales);
-
+      const t = trips.get(load.id)!;
       return {
         ...load,
-        totalAllSales,
-        totalCashSales,
-        totalCreditSale
+        tripEnd: t.tripEnd,
+        billsCount: t.billsCount,
+        totalAllSales: t.totalSales,
+        totalCashSales: t.paidOnBills,
+        totalCreditSale: t.creditSales,
+        duesCollected: t.duesCollected
       };
     });
 
-    // Compute lorry-wise summaries
+    // Compute lorry-wise summaries (sum of that lorry's trips)
     const lorrySummaries = lorries.map(l => {
       const lorryLoads = enrichedLoadings.filter(ld => ld.lorryId === l.id);
-      const lorryOrders = orders.filter(o => o.lorryId === l.id);
-
-      const loadsSales = lorryLoads.reduce((sum, ld) => sum + ld.totalAllSales, 0);
-      const loadsCash = lorryLoads.reduce((sum, ld) => sum + ld.totalCashSales, 0);
-      const loadsCredit = lorryLoads.reduce((sum, ld) => sum + ld.totalCreditSale, 0);
-
-      const ordersSales = lorryOrders.reduce((sum, o) => sum + (o.netTotal || 0), 0);
-      const ordersCash = lorryOrders.reduce((sum, o) => sum + Math.min(o.netTotal || 0, o.cashReceived || 0), 0);
-
-      const totalAllSales = Math.max(loadsSales, ordersSales);
-      const totalCashSales = loadsCash > 0 ? loadsCash : ordersCash;
-      const totalCreditSale = loadsCredit > 0 ? loadsCredit : Math.max(0, totalAllSales - totalCashSales);
+      const totalAllSales = roundMoney(lorryLoads.reduce((sum, ld) => sum + ld.totalAllSales, 0));
+      const totalCashSales = roundMoney(lorryLoads.reduce((sum, ld) => sum + ld.totalCashSales, 0));
+      const totalCreditSale = roundMoney(lorryLoads.reduce((sum, ld) => sum + ld.totalCreditSale, 0));
+      const duesCollected = roundMoney(lorryLoads.reduce((sum, ld) => sum + ld.duesCollected, 0));
       const cashRatio = totalAllSales > 0 ? (totalCashSales / totalAllSales) * 100 : 0;
-      const totalSoldItems = lorryLoads.reduce((sum, ld) => sum + ld.totalSoldItems, 0);
+      const totalSoldItems = roundQty(lorryLoads.reduce((sum, ld) => sum + ld.totalSoldItems, 0));
 
       return {
         lorryId: l.id,
@@ -5823,10 +5862,11 @@ app.get('/api/reports/lorry-performance', async (req: Request, res: Response) =>
         routeName: l.route?.name || null,
         routeCode: l.route?.code || null,
         loadingsCount: lorryLoads.length,
-        ordersCount: lorryOrders.length,
+        ordersCount: lorryLoads.reduce((sum, ld) => sum + ld.billsCount, 0),
         totalAllSales,
         totalCashSales,
         totalCreditSale,
+        duesCollected,
         cashRatio,
         totalSoldItems
       };
@@ -5836,6 +5876,7 @@ app.get('/api/reports/lorry-performance', async (req: Request, res: Response) =>
     const totalAllSales = lorrySummaries.reduce((sum, l) => sum + l.totalAllSales, 0);
     const totalCashSales = lorrySummaries.reduce((sum, l) => sum + l.totalCashSales, 0);
     const totalCreditSale = lorrySummaries.reduce((sum, l) => sum + l.totalCreditSale, 0);
+    const totalDuesCollected = lorrySummaries.reduce((sum, l) => sum + l.duesCollected, 0);
     const totalLoadedItems = enrichedLoadings.reduce((sum, ld) => sum + ld.totalLoadedItems, 0);
     const totalSoldItems = enrichedLoadings.reduce((sum, ld) => sum + ld.totalSoldItems, 0);
     const totalFreeItems = enrichedLoadings.reduce((sum, ld) => sum + (ld.totalFreeItems || 0), 0);
@@ -5845,6 +5886,7 @@ app.get('/api/reports/lorry-performance', async (req: Request, res: Response) =>
       totalAllSales,
       totalCashSales,
       totalCreditSale,
+      totalDuesCollected,
       totalLoadedItems,
       totalSoldItems,
       totalFreeItems,
@@ -5891,6 +5933,7 @@ app.get('/api/reports/loadings/:id', async (req: Request, res: Response) => {
           id: true, orderNumber: true, paperBillNumber: true, createdAt: true, repId: true,
           netTotal: true, cashReceived: true, paidAmount: true, balanceAmount: true, returnAmount: true,
           discountAmount: true, paymentMethod: true, paymentStatus: true,
+          allocations: { select: { amount: true } },
           customer: { select: { name: true, code: true } },
           _count: { select: { items: true } }
         },
@@ -5905,8 +5948,8 @@ app.get('/api/reports/loadings/:id', async (req: Request, res: Response) => {
         orderBy: { createdAt: 'asc' }
       }),
       prisma.customerPayment.findMany({
-        where: { lorryId: loading.lorryId, createdAt: window },
-        include: { customer: { select: { name: true, code: true } } },
+        where: { lorryId: loading.lorryId, createdAt: window, OR: [{ chequeStatus: null }, { chequeStatus: { not: 'BOUNCED' } }] },
+        include: { customer: { select: { name: true, code: true } }, allocations: { select: { orderId: true } } },
         orderBy: { createdAt: 'asc' }
       }),
       prisma.user.findMany({ where: { role: 'REP' }, select: { id: true, fullName: true } })
@@ -5937,8 +5980,13 @@ app.get('/api/reports/loadings/:id', async (req: Request, res: Response) => {
       })
       .sort((a, b) => a.productName.localeCompare(b.productName));
 
+    // Cheques taken on a bill of this trip are part of that bill, not a collection of old dues
+    const chequeBillIds = new Set(orders.filter(o => o.paymentMethod === 'CHEQUE').map(o => o.id));
+    const duesCollections = collections.filter(c => !(c.paymentMethod === 'CHEQUE' && c.allocations.length > 0 && c.allocations.every(a => chequeBillIds.has(a.orderId))));
+
     const bills = orders.map(o => {
-      const cash = Math.min(o.netTotal || 0, o.cashReceived || 0);
+      const split = splitBillAtBilling(o);
+      const cash = split.paid;
       const balance = o.balanceAmount > 0 ? o.balanceAmount : Math.max(0, (o.netTotal || 0) - Math.max(o.paidAmount || 0, o.cashReceived || 0));
       return {
         id: o.id,
@@ -5952,25 +6000,22 @@ app.get('/api/reports/loadings/:id', async (req: Request, res: Response) => {
         returnAmount: o.returnAmount || 0,
         netTotal: o.netTotal || 0,
         cash,
-        credit: Math.max(0, (o.netTotal || 0) - cash),
+        credit: split.credit,
         balance,
         paymentStatus: o.paymentStatus
       };
     });
 
-    const billsTotal = bills.reduce((s, b) => s + b.netTotal, 0);
-    const billsCash = bills.reduce((s, b) => s + b.cash, 0);
     const totals = {
       bills: bills.length,
-      totalSales: Math.max(loading.totalSalesAmount || 0, billsTotal),
-      cashSales: loading.cashCollected > 0 ? loading.cashCollected : billsCash,
-      creditSales: 0,
+      totalSales: roundMoney(bills.reduce((s, b) => s + b.netTotal, 0)),
+      cashSales: roundMoney(bills.reduce((s, b) => s + b.cash, 0)),
+      creditSales: roundMoney(bills.reduce((s, b) => s + b.credit, 0)),
       returnsValue: returns.reduce((s, r) => s + (r.total || 0), 0),
-      collections: collections.reduce((s, c) => s + (c.amount || 0), 0),
+      collections: roundMoney(duesCollections.reduce((s, c) => s + (c.amount || 0), 0)),
       expenses: loading.expenses.reduce((s, e) => s + (e.amount || 0), 0),
       loadedValue: items.reduce((s, i) => s + i.loadedValue, 0)
     };
-    totals.creditSales = loading.creditGiven > 0 ? loading.creditGiven : Math.max(0, totals.totalSales - totals.cashSales);
 
     res.json({
       id: loading.id,
@@ -6009,7 +6054,7 @@ app.get('/api/reports/loadings/:id', async (req: Request, res: Response) => {
         billNumber: r.order?.paperBillNumber || r.order?.orderNumber || '',
         customerName: r.order?.customer?.name || ''
       })),
-      collections: collections.map(c => ({
+      collections: duesCollections.map(c => ({
         id: c.id,
         receiptNumber: c.receiptNumber,
         createdAt: c.createdAt,

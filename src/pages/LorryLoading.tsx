@@ -346,6 +346,17 @@ export const LorryLoading: React.FC<LorryLoadingProps> = ({ isActive = true }) =
       return;
     }
 
+    // A new loading starts a new trip: bills after this point count to the new loading sheet.
+    const previousLoading = selectedLorry?.loadings?.[0];
+    if (previousLoading && previousLoading.status !== 'SETTLED') {
+      const proceed = window.confirm(
+        `${selectedLorry?.vehicleNumber} still has an open loading (${previousLoading.loadingNumber}) that has not been settled.\n\n` +
+        `Settle it first in Day Settlement so each trip's sales, cash and returns stay separate.\n\n` +
+        `Press OK to add this as a new loading anyway (extra stock for the same trip), or Cancel to go back.`
+      );
+      if (!proceed) return;
+    }
+
     // Verify warehouse inventory
     for (const row of validRows) {
       const prod = warehouseProducts.find(p => p.id === row.productId);

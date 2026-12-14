@@ -239,12 +239,12 @@ export const Reports: React.FC<ReportsProps> = ({ isActive, onViewInvoice, onEdi
     let csvContent = 'data:text/csv;charset=utf-8,';
 
     if (activeTab === 'LORRIES') {
-      csvContent += 'Loading Number,Date,Lorry,Driver,Route,Status,Loaded Units,Paid Sold Units,Free Issue Units,Returned Units,Total All Sales,Cash Sales,Credit Sales\n';
+      csvContent += 'Loading Number,Date,Lorry,Driver,Route,Status,Loaded Units,Paid Sold Units,Free Issue Units,Returned Units,Bills,Total All Sales,Cash Sales (paid on bill),Credit Sales,Old Dues Collected\n';
       lorryLoadings.forEach((l) => {
         const allSales = l.totalAllSales ?? l.totalSalesAmount ?? 0;
         const cashSales = l.totalCashSales ?? l.cashCollected ?? 0;
         const creditSales = l.totalCreditSale ?? (l.creditGiven > 0 ? l.creditGiven : Math.max(0, allSales - cashSales));
-        csvContent += `"${l.loadingNumber}","${new Date(l.date).toLocaleDateString()}","${l.lorry?.vehicleNumber || ''}","${l.lorry?.driverName || ''}","${l.lorry?.route?.name || ''}","${l.status}",${l.totalLoadedItems},${l.totalSoldItems},${l.totalFreeItems || 0},${l.totalReturnedItems},${allSales},${cashSales},${creditSales}\n`;
+        csvContent += `"${l.loadingNumber}","${new Date(l.date).toLocaleDateString()}","${l.lorry?.vehicleNumber || ''}","${l.lorry?.driverName || ''}","${l.lorry?.route?.name || ''}","${l.status}",${l.totalLoadedItems},${l.totalSoldItems},${l.totalFreeItems || 0},${l.totalReturnedItems},${l.billsCount ?? ''},${allSales},${cashSales},${creditSales},${l.duesCollected || 0}\n`;
       });
     } else if (activeTab === 'RETURNS' && returnsReport) {
       csvContent += 'Vehicle Number,Driver,Route,Bill Number,Paper Slip,Date,Customer,Product Name,SKU,Unit,Condition,Returned Qty,Credit Rate,Total Credit,Reason\n';
@@ -316,6 +316,7 @@ export const Reports: React.FC<ReportsProps> = ({ isActive, onViewInvoice, onEdi
               { label: 'Total Sales', value: m(s.totalAllSales) },
               { label: 'Cash Sales', value: m(s.totalCashSales) },
               { label: 'Credit Sales', value: m(s.totalCreditSale) },
+              { label: 'Old Dues Collected', value: m(s.totalDuesCollected) },
               { label: 'Loadings', value: s.totalLoadingsCount },
               { label: 'Units Loaded', value: s.totalLoadedItems },
               { label: 'Units Sold', value: s.totalSoldItems },
@@ -332,11 +333,11 @@ export const Reports: React.FC<ReportsProps> = ({ isActive, onViewInvoice, onEdi
                   { label: 'Loadings', align: 'right' as const }, { label: 'Bills', align: 'right' as const },
                   { label: 'Units Sold', align: 'right' as const }, { label: 'Total Sales', align: 'right' as const },
                   { label: 'Cash', align: 'right' as const }, { label: 'Credit', align: 'right' as const },
-                  { label: 'Cash %', align: 'right' as const }
+                  { label: 'Dues Coll.', align: 'right' as const }, { label: 'Cash %', align: 'right' as const }
                 ],
                 rows: lorryReport.lorrySummaries.map((l) => [
                   l.vehicleNumber, l.driverName, l.routeName || '', l.loadingsCount, l.ordersCount,
-                  l.totalSoldItems, m(l.totalAllSales), m(l.totalCashSales), m(l.totalCreditSale), fmtPct(l.cashRatio)
+                  l.totalSoldItems, m(l.totalAllSales), m(l.totalCashSales), m(l.totalCreditSale), m(l.duesCollected), fmtPct(l.cashRatio)
                 ])
               }]
             : []),
@@ -346,8 +347,10 @@ export const Reports: React.FC<ReportsProps> = ({ isActive, onViewInvoice, onEdi
               { label: 'Loading #' }, { label: 'Date' }, { label: 'Lorry' }, { label: 'Driver' }, { label: 'Route' },
               { label: 'Status' }, { label: 'Loaded', align: 'right' }, { label: 'Sold', align: 'right' },
               { label: 'Free', align: 'right' }, { label: 'Returned', align: 'right' },
-              { label: 'Total Sales', align: 'right' }, { label: 'Cash', align: 'right' }, { label: 'Credit', align: 'right' }
+              { label: 'Total Sales', align: 'right' }, { label: 'Cash', align: 'right' }, { label: 'Credit', align: 'right' },
+              { label: 'Dues Coll.', align: 'right' }
             ],
+            note: 'Each loading counts the bills made from that loading until the same lorry\'s next loading. Cash = paid on the bill when it was made (cash or cheque); Credit = left unpaid; Dues Coll. = money collected for earlier bills on that trip.',
             rows: lorryLoadings.map((l: any) => {
               const allSales = l.totalAllSales ?? l.totalSalesAmount ?? 0;
               const cashSales = l.totalCashSales ?? l.cashCollected ?? 0;
@@ -355,7 +358,7 @@ export const Reports: React.FC<ReportsProps> = ({ isActive, onViewInvoice, onEdi
               return [
                 l.loadingNumber, fmtDate(l.date), l.lorry?.vehicleNumber || '', l.lorry?.driverName || '',
                 l.lorry?.route?.name || '', l.status, l.totalLoadedItems || 0, l.totalSoldItems || 0,
-                l.totalFreeItems || 0, l.totalReturnedItems || 0, m(allSales), m(cashSales), m(creditSales)
+                l.totalFreeItems || 0, l.totalReturnedItems || 0, m(allSales), m(cashSales), m(creditSales), m(l.duesCollected)
               ];
             })
           }
@@ -757,6 +760,7 @@ export const Reports: React.FC<ReportsProps> = ({ isActive, onViewInvoice, onEdi
             totalAllSales: fallbackAllSales,
             totalCashSales: fallbackCashSales,
             totalCreditSale: fallbackCreditSale,
+            totalDuesCollected: lorryLoadings.reduce((sum, l) => sum + (l.duesCollected || 0), 0),
             totalLoadedItems: lorryLoadings.reduce((sum, l) => sum + (l.totalLoadedItems || 0), 0),
             totalSoldItems: lorryLoadings.reduce((sum, l) => sum + (l.totalSoldItems || 0), 0),
             totalFreeItems: lorryLoadings.reduce((sum, l) => sum + (l.totalFreeItems || 0), 0),
@@ -797,7 +801,7 @@ export const Reports: React.FC<ReportsProps> = ({ isActive, onViewInvoice, onEdi
                       {formatMoney(summary.totalAllSales)}
                     </div>
                     <p className="text-[11px] text-slate-500 font-medium">
-                      Gross dispatched turnover across all 3 lorries
+                      Value of all bills made on these trips
                     </p>
                   </div>
 
@@ -815,7 +819,7 @@ export const Reports: React.FC<ReportsProps> = ({ isActive, onViewInvoice, onEdi
                       {formatMoney(summary.totalCashSales)}
                     </div>
                     <p className="text-[11px] text-emerald-700 font-medium">
-                      Actual physical cash collected & settled
+                      Paid on the bill when it was made (cash or cheque)
                     </p>
                   </div>
 
@@ -833,7 +837,7 @@ export const Reports: React.FC<ReportsProps> = ({ isActive, onViewInvoice, onEdi
                       {formatMoney(summary.totalCreditSale)}
                     </div>
                     <p className="text-[11px] text-amber-700 font-medium">
-                      Unpaid balances & customer credit pending
+                      Left unpaid on bills (given on credit)
                     </p>
                   </div>
                 </div>
@@ -851,6 +855,12 @@ export const Reports: React.FC<ReportsProps> = ({ isActive, onViewInvoice, onEdi
                       Credit: <strong className="text-slate-900 font-mono">{formatMoney(summary.totalCreditSale)}</strong> ({creditRatio}%)
                     </span>
                   </div>
+
+                  {(summary.totalDuesCollected || 0) > 0 && (
+                    <span className="font-medium text-slate-600" title="Money collected for earlier bills while on these trips (not part of the sales above)">
+                      + Old dues collected: <strong className="text-slate-900 font-mono">{formatMoney(summary.totalDuesCollected)}</strong>
+                    </span>
+                  )}
 
                   <div className="w-full sm:w-48 h-2 bg-slate-200 rounded-full overflow-hidden flex">
                     <div style={{ width: `${cashRatio}%` }} className="h-full bg-emerald-500 transition-all duration-300" title={`Cash: ${cashRatio}%`} />
@@ -917,6 +927,13 @@ export const Reports: React.FC<ReportsProps> = ({ isActive, onViewInvoice, onEdi
                             </span>
                           </div>
                         </div>
+
+                        {(l.duesCollected || 0) > 0 && (
+                          <div className="flex items-center justify-between text-[11px] text-slate-500">
+                            <span>Old dues collected</span>
+                            <span className="font-mono font-bold text-slate-800">{formatMoney(l.duesCollected)}</span>
+                          </div>
+                        )}
                       </div>
                     ))}
                   </div>
@@ -935,7 +952,7 @@ export const Reports: React.FC<ReportsProps> = ({ isActive, onViewInvoice, onEdi
                 </div>
 
                 <div className="overflow-x-auto -mx-4 sm:mx-0 px-4 sm:px-0">
-                  <table className="w-full text-left border-collapse text-xs min-w-[840px]">
+                  <table className="w-full text-left border-collapse text-xs min-w-[960px]">
                     <thead>
                       <tr className="bg-slate-50/80 text-slate-500 text-[11px] font-bold uppercase tracking-wider border-b border-slate-100">
                         <th className="py-3 px-3.5">Gate Pass #</th>
@@ -947,8 +964,9 @@ export const Reports: React.FC<ReportsProps> = ({ isActive, onViewInvoice, onEdi
                         <th className="py-3 px-3 text-center">Free</th>
                         <th className="py-3 px-3 text-center">Returned</th>
                         <th className="py-3 px-3.5 text-right">Total All Sales</th>
-                        <th className="py-3 px-3.5 text-right text-emerald-700">Cash Sales</th>
-                        <th className="py-3 px-3.5 text-right text-amber-700">Credit Sale</th>
+                        <th className="py-3 px-3.5 text-right text-emerald-700" title="Paid on the bill when it was made (cash or cheque)">Cash Sales</th>
+                        <th className="py-3 px-3.5 text-right text-amber-700" title="Left unpaid on the bill when it was made">Credit Sale</th>
+                        <th className="py-3 px-3.5 text-right" title="Money collected for earlier bills on this trip (not part of this trip's sales)">Dues Collected</th>
                         <th className="py-3 px-3.5 text-center">Status</th>
                         <th className="py-3 px-3.5 text-center print:hidden">Action</th>
                       </tr>
@@ -956,7 +974,7 @@ export const Reports: React.FC<ReportsProps> = ({ isActive, onViewInvoice, onEdi
                     <tbody className="divide-y divide-slate-100 font-medium text-slate-700">
                       {lorryLoadings.length === 0 ? (
                         <tr>
-                          <td colSpan={13} className="p-8 text-center text-slate-400">
+                          <td colSpan={14} className="p-8 text-center text-slate-400">
                             No lorry loadings recorded for {getPresetLabel().toLowerCase()}.
                           </td>
                         </tr>
@@ -992,6 +1010,9 @@ export const Reports: React.FC<ReportsProps> = ({ isActive, onViewInvoice, onEdi
                               <td className="py-3 px-3.5 text-right font-mono font-bold text-slate-900">{formatMoney(allSales)}</td>
                               <td className="py-3 px-3.5 text-right font-mono font-bold text-emerald-600 bg-emerald-50/20">{formatMoney(cashSales)}</td>
                               <td className="py-3 px-3.5 text-right font-mono font-bold text-amber-600 bg-amber-50/20">{formatMoney(creditSales)}</td>
+                              <td className="py-3 px-3.5 text-right font-mono font-semibold text-slate-600">
+                                {(load.duesCollected || 0) > 0 ? formatMoney(load.duesCollected) : <span className="text-slate-300">—</span>}
+                              </td>
                               <td className="py-3 px-3.5 text-center">
                                 <span
                                   className={`px-2 py-0.5 rounded-full text-[10px] font-bold uppercase ${load.status === 'SETTLED'
@@ -1030,6 +1051,7 @@ export const Reports: React.FC<ReportsProps> = ({ isActive, onViewInvoice, onEdi
                         <td className="py-3.5 px-3.5 text-right font-mono text-slate-900">{formatMoney(summary.totalAllSales)}</td>
                         <td className="py-3.5 px-3.5 text-right font-mono text-emerald-700 bg-emerald-100/40">{formatMoney(summary.totalCashSales)}</td>
                         <td className="py-3.5 px-3.5 text-right font-mono text-amber-700 bg-amber-100/40">{formatMoney(summary.totalCreditSale)}</td>
+                        <td className="py-3.5 px-3.5 text-right font-mono text-slate-700">{formatMoney(summary.totalDuesCollected || 0)}</td>
                         <td className="py-3.5 px-3.5 text-center font-mono text-[11px] text-slate-700">{cashRatio}% Cash</td>
                         <td className="print:hidden" />
                       </tr>

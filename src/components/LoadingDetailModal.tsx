@@ -152,7 +152,7 @@ export const LoadingDetailModal: React.FC<LoadingDetailModalProps> = ({ loadingI
     }
     if (d.collections.length) {
       tables.push({
-        title: `Credit Collections (${d.collections.length})`,
+        title: `Old Dues Collected (${d.collections.length})`,
         columns: [{ label: 'Receipt #' }, { label: 'Time' }, { label: 'Customer' }, { label: 'Method' }, { label: 'Amount', align: 'right' }],
         rows: d.collections.map((c) => [
           c.receiptNumber,
@@ -187,7 +187,7 @@ export const LoadingDetailModal: React.FC<LoadingDetailModalProps> = ({ loadingI
         { label: 'Cash Sales', value: m(t.cashSales) },
         { label: 'Credit Sales', value: m(t.creditSales) },
         ...(t.returnsValue > 0 ? [{ label: 'Returns', value: m(t.returnsValue) }] : []),
-        ...(t.collections > 0 ? [{ label: 'Collections', value: m(t.collections) }] : []),
+        ...(t.collections > 0 ? [{ label: 'Old Dues Collected', value: m(t.collections) }] : []),
         ...(t.expenses > 0 ? [{ label: 'Expenses', value: m(t.expenses) }] : [])
       ],
       tables: [
@@ -296,7 +296,7 @@ export const LoadingDetailModal: React.FC<LoadingDetailModalProps> = ({ loadingI
               {(d.totals.returnsValue > 0 || d.totals.collections > 0 || d.totals.expenses > 0) && (
                 <div className="grid grid-cols-3 gap-2">
                   <Stat label="Returns Value" value={formatMoney(d.totals.returnsValue)} />
-                  <Stat label="Credit Collections" value={formatMoney(d.totals.collections)} tone="text-emerald-700" />
+                  <Stat label="Old Dues Collected" value={formatMoney(d.totals.collections)} tone="text-emerald-700" />
                   <Stat label="Trip Expenses" value={formatMoney(d.totals.expenses)} tone="text-rose-700" />
                 </div>
               )}
@@ -457,7 +457,7 @@ export const LoadingDetailModal: React.FC<LoadingDetailModalProps> = ({ loadingI
               {/* Collections */}
               {d.collections.length > 0 && (
                 <section>
-                  <SectionTitle icon={<Banknote className="w-3.5 h-3.5 text-slate-500" />}>Credit Collections ({d.collections.length})</SectionTitle>
+                  <SectionTitle icon={<Banknote className="w-3.5 h-3.5 text-slate-500" />}>Old Dues Collected ({d.collections.length})</SectionTitle>
                   <div className="border border-slate-200 rounded-xl overflow-x-auto">
                     <table className="w-full text-xs min-w-[520px]">
                       <thead className="bg-slate-50 border-b border-slate-100">
