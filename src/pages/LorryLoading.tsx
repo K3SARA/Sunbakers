@@ -24,6 +24,10 @@ import { InterLorryTransferModal } from '../components/InterLorryTransferModal';
 import { InterLorryTransferPrintModal } from '../components/InterLorryTransferPrintModal';
 import { InfoTooltip } from '../components/Tooltip';
 import { useLiveRefresh } from '../hooks/useLiveRefresh';
+import { QtyInput } from '../components/QtyInput';
+
+// Kg / Litre items can be loaded in decimals (10.5 = 10 Kg 500 g): keep sums free of float noise
+const roundQ = (n: number) => Math.round(n * 1000) / 1000;
 
 interface LoadingRow {
   productId: string;
@@ -320,13 +324,13 @@ export const LorryLoading: React.FC<LorryLoadingProps> = ({ isActive = true }) =
   };
 
   const calculateTotalUnits = () => {
-    return loadingRows.reduce((sum, r) => sum + (parseInt(r.quantity as any, 10) || 0) + (parseInt(r.freeQuantity as any, 10) || 0), 0);
+    return roundQ(loadingRows.reduce((sum, r) => sum + (Number(r.quantity) || 0) + (Number(r.freeQuantity) || 0), 0));
   };
 
   const calculateTotalEstimatedValue = () => {
     return loadingRows.reduce((sum, r) => {
       const p = warehouseProducts.find(item => item.id === r.productId);
-      const totalUnits = (parseInt(r.quantity as any, 10) || 0) + (parseInt(r.freeQuantity as any, 10) || 0);
+      const totalUnits = (Number(r.quantity) || 0) + (Number(r.freeQuantity) || 0);
       return sum + (p ? p.unitPrice * totalUnits : 0);
     }, 0);
   };
@@ -461,7 +465,7 @@ export const LorryLoading: React.FC<LorryLoadingProps> = ({ isActive = true }) =
       <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 sm:gap-4">
         {lorries.map((lorry) => {
           const isSelected = lorry.id === selectedLorryId;
-          const floatingUnits = lorry.lorryStocks?.reduce((sum, s) => sum + s.quantity, 0) || 0;
+          const floatingUnits = lorry.lorryStocks?.reduce((sum, s) => roundQ(sum + s.quantity), 0) || 0;
           return (
             <button
               key={lorry.id}
@@ -750,16 +754,13 @@ export const LorryLoading: React.FC<LorryLoadingProps> = ({ isActive = true }) =
                       <label className="h-5 mb-1.5 flex items-center text-xs font-bold text-slate-500 uppercase tracking-wider whitespace-nowrap">
                         Paid Qty
                       </label>
-                      <input
-                        type="number"
-                        min="0"
-                        max={selectedProd ? Math.max(0, selectedProd.currentStock) : 9999}
+                      <QtyInput
+                        unit={selectedProd?.unit}
                         disabled={!selectedProd || selectedProd.currentStock <= 0}
-                        value={row.quantity !== undefined && row.quantity !== 0 ? row.quantity : ''}
-                        onChange={(e) => {
-                          const entered = parseInt(e.target.value, 10) || 0;
+                        value={row.quantity}
+                        onValueChange={(entered) => {
                           const maxVal = selectedProd ? Math.max(0, selectedProd.currentStock) : 9999;
-                          updateRow(index, 'quantity', Math.min(Math.max(0, entered), maxVal));
+                          updateRow(index, 'quantity', Math.min(entered, roundQ(maxVal)));
                         }}
                         placeholder="0"
                         className={`w-full h-11 border rounded-xl px-3 text-sm font-bold font-mono text-center focus:outline-none transition shadow-2xs [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none ${
@@ -770,7 +771,7 @@ export const LorryLoading: React.FC<LorryLoadingProps> = ({ isActive = true }) =
                       />
                       {selectedProd && (
                         <p className={`mt-1 text-[10px] font-mono font-semibold text-center ${selectedProd.currentStock > 0 ? 'text-slate-500' : 'text-rose-500'}`}>
-                          Max {Math.max(0, selectedProd.currentStock)}
+                          Max {roundQ(Math.max(0, selectedProd.currentStock))}
                         </p>
                       )}
                     </div>
@@ -780,16 +781,13 @@ export const LorryLoading: React.FC<LorryLoadingProps> = ({ isActive = true }) =
                       <label className="h-5 mb-1.5 flex items-center text-xs font-bold text-emerald-700 uppercase tracking-wider whitespace-nowrap">
                         +Free Qty
                       </label>
-                      <input
-                        type="number"
-                        min="0"
-                        max={selectedProd ? Math.max(0, selectedProd.freeStock || 0) : 9999}
+                      <QtyInput
+                        unit={selectedProd?.unit}
                         disabled={!selectedProd || (selectedProd.freeStock || 0) <= 0}
-                        value={row.freeQuantity !== undefined && row.freeQuantity !== 0 ? row.freeQuantity : ''}
-                        onChange={(e) => {
-                          const entered = parseInt(e.target.value, 10) || 0;
+                        value={row.freeQuantity}
+                        onValueChange={(entered) => {
                           const maxVal = selectedProd ? Math.max(0, selectedProd.freeStock || 0) : 9999;
-                          updateRow(index, 'freeQuantity', Math.min(Math.max(0, entered), maxVal));
+                          updateRow(index, 'freeQuantity', Math.min(entered, roundQ(maxVal)));
                         }}
                         placeholder="0"
                         title="Free issue stock to load (Cost: Rs. 0.00)"
@@ -954,7 +952,7 @@ export const LorryLoading: React.FC<LorryLoadingProps> = ({ isActive = true }) =
                     <span className="font-mono font-bold text-blue-700 text-sm">
                       {lorries.reduce((acc, l) => {
                         const lLoaded = l.loadings?.[0]?.status !== 'SETTLED' ? (l.loadings?.[0]?.totalLoadedItems || 0) : 0;
-                        const lFloating = l.lorryStocks?.reduce((sum, s) => sum + s.quantity, 0) || 0;
+                        const lFloating = l.lorryStocks?.reduce((sum, s) => roundQ(sum + s.quantity), 0) || 0;
                         return acc + (lLoaded > 0 ? lLoaded : lFloating);
                       }, 0)} Units
                     </span>
@@ -977,7 +975,7 @@ export const LorryLoading: React.FC<LorryLoadingProps> = ({ isActive = true }) =
                     <div className="grid grid-cols-3 gap-1.5">
                       {lorries.map((l) => {
                         const lLoaded = l.loadings?.[0]?.status !== 'SETTLED' ? (l.loadings?.[0]?.totalLoadedItems || 0) : 0;
-                        const lFloating = l.lorryStocks?.reduce((sum, s) => sum + s.quantity, 0) || 0;
+                        const lFloating = l.lorryStocks?.reduce((sum, s) => roundQ(sum + s.quantity), 0) || 0;
                         const count = lLoaded > 0 ? lLoaded : lFloating;
                         const isCurrent = l.id === selectedLorryId;
                         return (
@@ -1036,7 +1034,7 @@ export const LorryLoading: React.FC<LorryLoadingProps> = ({ isActive = true }) =
                     <span className="font-mono font-bold text-blue-700">
                       {lorries.reduce((acc, l) => {
                         const lLoaded = l.loadings?.[0]?.status !== 'SETTLED' ? (l.loadings?.[0]?.totalLoadedItems || 0) : 0;
-                        const lFloating = l.lorryStocks?.reduce((sum, s) => sum + s.quantity, 0) || 0;
+                        const lFloating = l.lorryStocks?.reduce((sum, s) => roundQ(sum + s.quantity), 0) || 0;
                         return acc + (lLoaded > 0 ? lLoaded : lFloating);
                       }, 0)} Units
                     </span>
@@ -1044,7 +1042,7 @@ export const LorryLoading: React.FC<LorryLoadingProps> = ({ isActive = true }) =
                   <div className="grid grid-cols-3 gap-1.5 pt-1">
                     {lorries.map((l) => {
                       const lLoaded = l.loadings?.[0]?.status !== 'SETTLED' ? (l.loadings?.[0]?.totalLoadedItems || 0) : 0;
-                      const lFloating = l.lorryStocks?.reduce((sum, s) => sum + s.quantity, 0) || 0;
+                      const lFloating = l.lorryStocks?.reduce((sum, s) => roundQ(sum + s.quantity), 0) || 0;
                       const count = lLoaded > 0 ? lLoaded : lFloating;
                       return (
                         <div key={l.id} className="bg-white p-1.5 rounded-lg border border-slate-200/70 text-center text-[11px]">
@@ -1184,8 +1182,8 @@ export const LorryLoading: React.FC<LorryLoadingProps> = ({ isActive = true }) =
               <button
                 type="button"
                 onClick={() => {
-                  const combinedQty = duplicateConfirm.existingQty + duplicateConfirm.newQty;
-                  const combinedFree = (duplicateConfirm.existingFreeQty || 0) + (duplicateConfirm.newFreeQty || 0);
+                  const combinedQty = roundQ(duplicateConfirm.existingQty + duplicateConfirm.newQty);
+                  const combinedFree = roundQ((duplicateConfirm.existingFreeQty || 0) + (duplicateConfirm.newFreeQty || 0));
                   updateRow(duplicateConfirm.existingRowIndex, 'quantity', combinedQty);
                   if (combinedFree > 0) {
                     updateRow(duplicateConfirm.existingRowIndex, 'freeQuantity', combinedFree);
