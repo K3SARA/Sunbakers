@@ -82,6 +82,12 @@ export const InvoiceModal: React.FC<InvoiceModalProps> = ({
 
   if (!order) return null;
 
+  // Still owed on this bill. A cheque bill owes nothing (unless the cheque bounced); cashReceived is 0 on
+  // cheque bills, so "net - cashReceived" printed the whole cheque bill as credit due.
+  const billDue = order.status === 'CANCELLED' ? 0 : Math.max(0, order.balanceAmount !== undefined && order.balanceAmount !== null
+    ? order.balanceAmount
+    : (order.paymentMethod === 'CHEQUE' ? 0 : order.netTotal - (order.cashReceived || 0)));
+
   const handleSystemPrint = () => {
     printReceiptElement(
       'printable-invoice',
@@ -437,21 +443,14 @@ export const InvoiceModal: React.FC<InvoiceModalProps> = ({
                   <span className="font-black">{order.paymentMethod || 'CASH'}</span>
                 </div>
                 <div className="flex justify-between">
-                  <span>Amount Paid:</span>
-                  <span className="font-black">{formatMoney(order.cashReceived || 0)}</span>
+                  <span>{order.paymentMethod === 'CHEQUE' ? 'Paid by Cheque:' : 'Amount Paid:'}</span>
+                  <span className="font-black">{formatMoney(Math.max(0, order.netTotal - billDue))}</span>
                 </div>
 
-                {order.netTotal - (order.cashReceived || 0) > 0 && (
+                {billDue > 0 && (
                   <div className="flex justify-between font-black">
                     <span>Credit Balance Due:</span>
-                    <span>{formatMoney(order.netTotal - (order.cashReceived || 0))}</span>
-                  </div>
-                )}
-
-                {(order.cashReceived || 0) > order.netTotal && (
-                  <div className="flex justify-between font-black">
-                    <span>Change Returned:</span>
-                    <span>{formatMoney((order.cashReceived || 0) - order.netTotal)}</span>
+                    <span>{formatMoney(billDue)}</span>
                   </div>
                 )}
               </div>
@@ -711,13 +710,13 @@ export const InvoiceModal: React.FC<InvoiceModalProps> = ({
                     <span className="font-mono text-base">{formatMoney(order.netTotal)}</span>
                   </div>
                   <div className="flex justify-between text-black font-bold">
-                    <span>Cash Paid:</span>
-                    <span className="font-mono font-black">{formatMoney(order.cashReceived || 0)}</span>
+                    <span>{order.paymentMethod === 'CHEQUE' ? 'Paid by Cheque:' : 'Cash Paid:'}</span>
+                    <span className="font-mono font-black">{formatMoney(Math.max(0, order.netTotal - billDue))}</span>
                   </div>
-                  {order.netTotal - (order.cashReceived || 0) > 0 && (
+                  {billDue > 0 && (
                     <div className="flex justify-between text-black font-black">
                       <span>Credit Balance:</span>
-                      <span className="font-mono">{formatMoney(order.netTotal - (order.cashReceived || 0))}</span>
+                      <span className="font-mono">{formatMoney(billDue)}</span>
                     </div>
                   )}
                 </div>

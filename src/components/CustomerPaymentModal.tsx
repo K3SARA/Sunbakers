@@ -14,6 +14,7 @@ import {
 import { Customer, CustomerPayment, Lorry, Order } from '../types';
 import { CustomerService, LorryService } from '../services/api';
 import { useCurrency } from '../context/CurrencyContext';
+import { localYmd } from '../utils/localDate';
 
 interface CustomerPaymentModalProps {
   customer: Customer | null;
@@ -68,7 +69,7 @@ export const CustomerPaymentModal: React.FC<CustomerPaymentModalProps> = ({
       setPaymentMethod('CASH');
       setChequeNumber('');
       setBankName('');
-      setChequeDate(new Date().toISOString().split('T')[0]);
+      setChequeDate(localYmd());
       setReference('');
       setCollectedBy(defaultCollectorName || 'Office Counter');
       setSelectedLorryId(defaultLorryId || '');

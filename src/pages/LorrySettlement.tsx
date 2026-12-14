@@ -590,11 +590,15 @@ export const LorrySettlement: React.FC<LorrySettlementProps> = ({ isActive }) =>
                 <div className="px-3.5 py-2.5 bg-slate-100 rounded-xl font-mono font-bold text-slate-800 text-sm">
                   {formatMoney(activeLoading.cashCollected)}
                 </div>
-                {activeLoading.routeCollections && activeLoading.routeCollections.length > 0 && (
-                  <p className="text-[10px] text-emerald-700 font-medium mt-1">
-                    Incl. {activeLoading.routeCollections.length} debt payment(s) ({formatMoney(activeLoading.routeCollections.reduce((s, p) => s + (p.amount || 0), 0))})
-                  </p>
-                )}
+                {(() => {
+                  // Only cash collections are inside the cash figure; a cheque bill's own cheque is not a debt payment
+                  const cashDues = (activeLoading.routeCollections || []).filter((p: any) => p.paymentMethod === 'CASH' && !p.billCheque);
+                  return cashDues.length > 0 ? (
+                    <p className="text-[10px] text-emerald-700 font-medium mt-1">
+                      Incl. {cashDues.length} cash debt payment(s) ({formatMoney(cashDues.reduce((s, p) => s + (p.amount || 0), 0))})
+                    </p>
+                  ) : null;
+                })()}
               </div>
 
               <div>

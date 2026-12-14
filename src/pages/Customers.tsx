@@ -175,7 +175,8 @@ export const Customers: React.FC<CustomersProps> = ({ onViewInvoice: _onViewInvo
     }
   };
 
-  const totalOutstandingAll = customers.reduce((sum, c) => sum + (c.outstandingBalance || 0), 0);
+  // Customers in advance (negative balance) don't reduce what others owe
+  const totalOutstandingAll = customers.reduce((sum, c) => sum + Math.max(0, c.outstandingBalance || 0), 0);
   const customersWithDebt = customers.filter(c => (c.outstandingBalance || 0) > 0);
 
   return (
@@ -557,7 +558,7 @@ export const Customers: React.FC<CustomersProps> = ({ onViewInvoice: _onViewInvo
                               {formatMoney(order.netTotal)}
                             </p>
                             <div className="flex items-center justify-end gap-1.5 mt-0.5">
-                              {order.paymentStatus !== 'PAID' && (order.balanceAmount !== undefined ? order.balanceAmount : (order.netTotal - (order.paidAmount || 0))) > 0 && (
+                              {order.status !== 'CANCELLED' && order.paymentStatus !== 'PAID' && (order.balanceAmount !== undefined ? order.balanceAmount : (order.netTotal - (order.paidAmount || 0))) > 0 && (
                                 <span className="text-[10px] font-mono font-bold text-rose-600 bg-rose-50 px-1.5 py-0.5 rounded">
                                   Due: {formatMoney(order.balanceAmount !== undefined ? order.balanceAmount : Math.max(0, order.netTotal - (order.paidAmount || 0)))}
                                 </span>

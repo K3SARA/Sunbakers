@@ -228,6 +228,8 @@ export interface Customer {
 
 export interface CustomerPayment {
   id: string;
+  /** True for the cheque receipt written by a cheque bill itself (not a debt collection) */
+  billCheque?: boolean;
   receiptNumber: string;
   customerId: string;
   customer?: Customer;
@@ -312,6 +314,10 @@ export interface Order {
   cashReceived: number;
   paidAmount?: number;
   balanceAmount?: number;
+  /** Split as at billing (later collections not included); sent by the bills list */
+  paidAtBilling?: number;
+  cashAtBilling?: number;
+  creditAtBilling?: number;
   daysOpen?: number;
   allocations?: BillPaymentAllocation[];
   notes?: string | null;
@@ -848,6 +854,8 @@ export interface RepOrderLog {
   cashReceived: number;
   paidAmount: number;
   balanceAmount: number;
+  paidAtBilling?: number;
+  creditAtBilling?: number;
   paymentMethod: string;
   paymentStatus: string;
   chequeNumber?: string | null;

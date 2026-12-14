@@ -29,6 +29,8 @@ interface RepBillsSummaryModalProps {
   lorry?: Lorry | null;
   user?: User | null;
   routeExpenses?: Expense[];
+  /** Cash collected today on old bills (debt collections), part of the cash to hand over */
+  cashCollections?: number;
 }
 
 export const RepBillsSummaryModal: React.FC<RepBillsSummaryModalProps> = ({
@@ -40,7 +42,8 @@ export const RepBillsSummaryModal: React.FC<RepBillsSummaryModalProps> = ({
   dateRangeLabel,
   lorry,
   user,
-  routeExpenses = []
+  routeExpenses = [],
+  cashCollections = 0
 }) => {
   const { formatMoney } = useCurrency();
   const [companySettings, setCompanySettings] = useState<SystemSettings | null>(null);
@@ -70,28 +73,25 @@ export const RepBillsSummaryModal: React.FC<RepBillsSummaryModalProps> = ({
   }, [isOpen]);
 
   // Determine active bills to summarize
+  // Cancelled bills are never part of the summary
   const activeBills = useMemo(() => {
-    if (selectedScope === 'FILTERED' && filteredBills) {
-      return filteredBills;
-    }
-    return allBills;
+    const list = selectedScope === 'FILTERED' && filteredBills ? filteredBills : allBills;
+    return list.filter((b: Order) => b.status !== 'CANCELLED');
   }, [selectedScope, filteredBills, allBills]);
 
   // Aggregate financial metrics
   const summaryMetrics = useMemo(() => {
     const totalBills = activeBills.length;
     const totalValue = activeBills.reduce((acc: number, b: Order) => acc + (b.netTotal || 0), 0);
-    const totalCash = activeBills.reduce((acc: number, b: Order) => acc + (b.cashReceived || 0), 0);
+    // Cash taken when each bill was made; collections made later are not this bill's cash sale
+    const totalCash = activeBills.reduce((acc: number, b: Order) => acc + (b.cashAtBilling ?? (b.paymentMethod === 'CHEQUE' ? 0 : (b.cashReceived || 0))), 0);
 
     const cashBills = activeBills.filter((b: Order) => b.paymentMethod === 'CASH');
     const creditBills = activeBills.filter((b: Order) => b.paymentMethod === 'CREDIT');
     const chequeBills = activeBills.filter((b: Order) => b.paymentMethod === 'CHEQUE');
 
     const totalCheque = chequeBills.reduce((acc: number, b: Order) => acc + (b.netTotal || 0), 0);
-    const totalCredit = activeBills.reduce((acc: number, b: Order) => {
-      if (b.paymentMethod === 'CHEQUE') return acc;
-      return acc + (b.balanceAmount !== undefined ? b.balanceAmount : Math.max(0, (b.netTotal || 0) - (b.cashReceived || 0)));
-    }, 0);
+    const totalCredit = activeBills.reduce((acc: number, b: Order) => acc + (b.creditAtBilling ?? (b.paymentMethod === 'CHEQUE' ? 0 : (b.balanceAmount !== undefined ? b.balanceAmount : Math.max(0, (b.netTotal || 0) - (b.cashReceived || 0))))), 0);
     const totalReturnDeductions = activeBills.reduce((acc: number, b: Order) => acc + (b.returnAmount || 0), 0);
 
     return {
@@ -434,15 +434,23 @@ export const RepBillsSummaryModal: React.FC<RepBillsSummaryModalProps> = ({
                   <span>-{formatMoney(summaryMetrics.totalReturnDeductions)}</span>
                 </div>
               )}
-              {totalExpenses > 0 && (
+              {cashCollections > 0 && (
+                <div className="flex justify-between text-xs font-bold text-emerald-800">
+                  <span>Add Cash Debt Collections:</span>
+                  <span>+{formatMoney(cashCollections)}</span>
+                </div>
+              )}
+              {(totalExpenses > 0 || cashCollections > 0) && (
                 <>
-                  <div className="flex justify-between text-xs font-bold text-rose-800">
-                    <span>Less Route Expenses ({routeExpenses.length}):</span>
-                    <span>-{formatMoney(totalExpenses)}</span>
-                  </div>
+                  {totalExpenses > 0 && (
+                    <div className="flex justify-between text-xs font-bold text-rose-800">
+                      <span>Less Route Expenses ({routeExpenses.length}):</span>
+                      <span>-{formatMoney(totalExpenses)}</span>
+                    </div>
+                  )}
                   <div className="flex justify-between text-xs font-black pt-0.5 border-t border-black border-dashed">
                     <span>NET CASH TO HAND OVER:</span>
-                    <span>{formatMoney(Math.max(0, summaryMetrics.totalCash - totalExpenses))}</span>
+                    <span>{formatMoney(Math.max(0, summaryMetrics.totalCash + cashCollections - totalExpenses))}</span>
                   </div>
                 </>
               )}
@@ -481,7 +489,8 @@ export const RepBillsSummaryModal: React.FC<RepBillsSummaryModalProps> = ({
                     hour: '2-digit',
                     minute: '2-digit'
                   });
-                  const creditDue = Math.max(0, bill.netTotal - (bill.cashReceived || 0));
+                  // Still owed on this bill now (a cheque bill owes nothing unless the cheque bounced)
+                  const creditDue = bill.status === 'CANCELLED' ? 0 : Math.max(0, (bill.paymentMethod === 'CHEQUE' ? (bill.balanceAmount || 0) : (bill.balanceAmount !== undefined ? bill.balanceAmount : Math.max(0, bill.netTotal - (bill.cashReceived || 0)))));
                   const isCash = bill.paymentMethod === 'CASH';
                   const isCheque = bill.paymentMethod === 'CHEQUE';
                   const isReturnNote = bill.netTotal === 0 && (bill.returnAmount || 0) > 0;

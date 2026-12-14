@@ -21,6 +21,7 @@ import { SupplierService, PurchaseOrderService, ProductService } from '../servic
 import { Supplier, PurchaseOrder, Product } from '../types';
 import { useCurrency } from '../context/CurrencyContext';
 import { useLiveRefresh } from '../hooks/useLiveRefresh';
+import { localYmd } from '../utils/localDate';
 
 interface InboundItemRow {
   productId: string;
@@ -90,7 +91,7 @@ export const Suppliers: React.FC<SuppliersProps> = ({ isActive }) => {
   // Inbound GRN Form State
   const [grnSupplierId, setGrnSupplierId] = useState<string>('');
   const [supplierInvoiceNumber, setSupplierInvoiceNumber] = useState<string>('');
-  const [grnDate, setGrnDate] = useState<string>(new Date().toISOString().slice(0, 10));
+  const [grnDate, setGrnDate] = useState<string>(localYmd());
   const [grnPaymentStatus, setGrnPaymentStatus] = useState<'PAID' | 'PARTIAL' | 'UNPAID'>('PAID');
   const [grnPaymentMethod, setGrnPaymentMethod] = useState<'BANK_TRANSFER' | 'CASH' | 'CHEQUE'>('BANK_TRANSFER');
   const [grnPaidAmount, setGrnPaidAmount] = useState<string>('');
@@ -212,7 +213,7 @@ export const Suppliers: React.FC<SuppliersProps> = ({ isActive }) => {
     const targetSupId = preselectedSupplierId || (suppliers.length > 0 ? suppliers[0].id : '');
     setGrnSupplierId(targetSupId);
     setSupplierInvoiceNumber('');
-    setGrnDate(new Date().toISOString().slice(0, 10));
+    setGrnDate(localYmd());
     setGrnPaymentStatus('PAID');
     setGrnPaymentMethod('BANK_TRANSFER');
     setGrnNotes('');
@@ -376,7 +377,7 @@ export const Suppliers: React.FC<SuppliersProps> = ({ isActive }) => {
 
   // Top Summary Metrics
   const totalSuppliersCount = suppliers.length;
-  const totalOutstandingPayable = suppliers.reduce((acc, s) => acc + s.outstandingBalance, 0);
+  const totalOutstandingPayable = suppliers.reduce((acc, s) => acc + Math.max(0, s.outstandingBalance || 0), 0);
   const totalGRNsCount = purchaseOrders.length;
   const totalProcurementSpend = purchaseOrders.reduce((acc, p) => acc + p.totalAmount, 0);
 

@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
 import { Calendar } from 'lucide-react';
+import { localYmd } from '../utils/localDate';
 
 /** Start and end of today (local time), matching the filter's default "Today" preset */
 export const todayRange = (): { from: string; to: string } => {
@@ -31,10 +32,10 @@ export const DateRangeFilter: React.FC<DateRangeFilterProps> = ({
 }) => {
   const [preset, setPreset] = useState<DatePreset>(initialPreset);
   const [customStart, setCustomStart] = useState<string>(() => {
-    return new Date().toISOString().slice(0, 10);
+    return localYmd();
   });
   const [customEnd, setCustomEnd] = useState<string>(() => {
-    return new Date().toISOString().slice(0, 10);
+    return localYmd();
   });
 
   const getRangeForPreset = (selectedPreset: DatePreset): { from: string; to: string } => {

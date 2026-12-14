@@ -32,6 +32,7 @@ import {
 import { useCurrency } from '../context/CurrencyContext';
 import { PayslipModal } from '../components/PayslipModal';
 import { useLiveRefresh } from '../hooks/useLiveRefresh';
+import { localYmd } from '../utils/localDate';
 
 const MONTH_NAMES = [
   'January', 'February', 'March', 'April', 'May', 'June',
@@ -1211,7 +1212,7 @@ const AddEditEmployeeModal: React.FC<AddEditEmployeeModalProps> = ({
       designation: 'Sales Representative',
       department: 'SALES_FLEET',
       employmentType: 'FULL_TIME',
-      joinDate: new Date().toISOString().slice(0, 10),
+      joinDate: localYmd(),
       status: 'ACTIVE',
       basicSalary: 45000,
       dailyRate: 1500,
@@ -1501,7 +1502,7 @@ const AddSalaryAdvanceModal: React.FC<AddSalaryAdvanceModalProps> = ({
 }) => {
   const [employeeId, setEmployeeId] = useState(employees[0]?.id || '');
   const [amount, setAmount] = useState<number>(5000);
-  const [date, setDate] = useState(() => new Date().toISOString().slice(0, 10));
+  const [date, setDate] = useState(() => localYmd());
   const [reason, setReason] = useState('Personal Emergency / Mid-month Advance');
   const [paymentMethod, setPaymentMethod] = useState('CASH');
   const [saving, setSaving] = useState(false);

@@ -241,16 +241,18 @@ export function build80mmEscPosReceipt(order: Order, settings?: SystemSettings |
   addLine(dividerLine('='));
 
   addLine(padTwoColumns('Payment Method:', `${order.paymentMethod || 'CASH'}`));
-  const cashRec = order.cashReceived || 0;
-  addLine(padTwoColumns('Amount Paid:', `Rs.${cashRec.toFixed(2)}`));
+  // Still owed on the bill. Cheque bills carry cashReceived = 0, so "net - cashReceived" used to
+  // print a cheque bill as fully on credit.
+  const balance = Math.max(0, order.balanceAmount !== undefined && order.balanceAmount !== null
+    ? order.balanceAmount
+    : (order.paymentMethod === 'CHEQUE' ? 0 : order.netTotal - (order.cashReceived || 0)));
+  const paid = Math.max(0, order.netTotal - balance);
+  addLine(padTwoColumns(order.paymentMethod === 'CHEQUE' ? 'Paid by Cheque:' : 'Amount Paid:', `Rs.${paid.toFixed(2)}`));
 
-  const balance = order.netTotal - cashRec;
-  if (balance > 0) {
+  if (balance > 0.009) {
     addBytes(COMMANDS.BOLD_ON);
     addLine(padTwoColumns('Credit Balance Due:', `Rs.${balance.toFixed(2)}`));
     addBytes(COMMANDS.BOLD_OFF);
-  } else if (cashRec > order.netTotal) {
-    addLine(padTwoColumns('Change Returned:', `Rs.${(cashRec - order.netTotal).toFixed(2)}`));
   }
 
   if (order.notes) {

@@ -54,6 +54,7 @@ import { RepDirectReturnModal } from '../components/RepDirectReturnModal';
 import { useLiveRefresh } from '../hooks/useLiveRefresh';
 import { QtyInput } from '../components/QtyInput';
 import { parseQtyInput } from '../utils/weightUnits';
+import { localYmd } from '../utils/localDate';
 
 // Kg / Litre quantities can be decimals: keep step results free of float noise (1.3 - 1 = 0.3)
 const roundQty = (n: number) => Math.round(n * 1000) / 1000;
@@ -154,7 +155,7 @@ export const RepBilling: React.FC<RepBillingProps> = ({
   const [partialCashReceived, setPartialCashReceived] = useState<string>('');
   const [chequeNumber, setChequeNumber] = useState<string>('');
   const [bankName, setBankName] = useState<string>('');
-  const [chequeDate, setChequeDate] = useState<string>(() => new Date().toISOString().split('T')[0]);
+  const [chequeDate, setChequeDate] = useState<string>(() => localYmd());
   // Total Bill Discount
   const [billDiscountType, setBillDiscountType] = useState<'PERCENT' | 'AMOUNT'>('PERCENT');
   const [billDiscountValue, setBillDiscountValue] = useState<string>('');
@@ -203,8 +204,8 @@ export const RepBilling: React.FC<RepBillingProps> = ({
     end.setHours(23, 59, 59, 999);
     return { from: start.toISOString(), to: end.toISOString() };
   });
-  const [customBillsStart, setCustomBillsStart] = useState<string>(() => new Date().toISOString().slice(0, 10));
-  const [customBillsEnd, setCustomBillsEnd] = useState<string>(() => new Date().toISOString().slice(0, 10));
+  const [customBillsStart, setCustomBillsStart] = useState<string>(() => localYmd());
+  const [customBillsEnd, setCustomBillsEnd] = useState<string>(() => localYmd());
 
   // Route Running Expenses State (Wired with Admin)
   const [repExpenses, setRepExpenses] = useState<Expense[]>([]);
@@ -417,6 +418,8 @@ export const RepBilling: React.FC<RepBillingProps> = ({
     }
 
     const expPayload = {
+      // When it was spent; an offline expense keeps this time (and its loading trip) when it syncs
+      date: new Date().toISOString(),
       category: expenseCategory,
       title: expenseTitle.trim(),
       amount: parsedAmt,
@@ -496,10 +499,11 @@ export const RepBilling: React.FC<RepBillingProps> = ({
         from: today.toISOString()
       });
       OfflineCache.save('rep_collections', payments);
-      setRepCollections(payments);
+      // The cheque taken on a cheque bill is part of that bill, not a debt collection
+      setRepCollections(payments.filter((p: any) => !p.billCheque));
     } catch (err) {
       if (isNetworkError(err)) {
-        setRepCollections(OfflineCache.load<CustomerPayment[]>('rep_collections', []));
+        setRepCollections(OfflineCache.load<CustomerPayment[]>('rep_collections', []).filter((p: any) => !p.billCheque));
       } else {
         console.error('Failed to load rep collections', err);
       }
@@ -1287,17 +1291,17 @@ export const RepBilling: React.FC<RepBillingProps> = ({
   }, [dateFilteredBills, billsFilter, billsSearch]);
 
   const finishedBillsSummary = useMemo(() => {
-    const totalBills = filteredFinishedBills.length;
-    const totalValue = filteredFinishedBills.reduce((acc: number, b: Order) => acc + (b.netTotal || 0), 0);
-    const totalCash = filteredFinishedBills.reduce((acc: number, b: Order) => acc + (b.cashReceived || 0), 0);
-    const cashBills = filteredFinishedBills.filter((b: Order) => b.paymentMethod === 'CASH');
-    const creditBills = filteredFinishedBills.filter((b: Order) => b.paymentMethod === 'CREDIT');
-    const chequeBills = filteredFinishedBills.filter((b: Order) => b.paymentMethod === 'CHEQUE');
+    // Cancelled bills are listed but never counted
+    const summaryBills = filteredFinishedBills.filter((b: Order) => b.status !== 'CANCELLED');
+    const totalBills = summaryBills.length;
+    const totalValue = summaryBills.reduce((acc: number, b: Order) => acc + (b.netTotal || 0), 0);
+    // Cash taken when each bill was made; collections made later are not this bill's cash sale
+    const totalCash = summaryBills.reduce((acc: number, b: Order) => acc + (b.cashAtBilling ?? (b.paymentMethod === 'CHEQUE' ? 0 : (b.cashReceived || 0))), 0);
+    const cashBills = summaryBills.filter((b: Order) => b.paymentMethod === 'CASH');
+    const creditBills = summaryBills.filter((b: Order) => b.paymentMethod === 'CREDIT');
+    const chequeBills = summaryBills.filter((b: Order) => b.paymentMethod === 'CHEQUE');
     const totalCheque = chequeBills.reduce((acc: number, b: Order) => acc + (b.netTotal || 0), 0);
-    const totalCredit = filteredFinishedBills.reduce((acc: number, b: Order) => {
-      if (b.paymentMethod === 'CHEQUE') return acc;
-      return acc + (b.balanceAmount !== undefined ? b.balanceAmount : Math.max(0, (b.netTotal || 0) - (b.cashReceived || 0)));
-    }, 0);
+    const totalCredit = summaryBills.reduce((acc: number, b: Order) => acc + (b.creditAtBilling ?? (b.paymentMethod === 'CHEQUE' ? 0 : (b.balanceAmount !== undefined ? b.balanceAmount : Math.max(0, (b.netTotal || 0) - (b.cashReceived || 0))))), 0);
     return {
       totalBills,
       totalValue,
@@ -1384,6 +1388,8 @@ export const RepBilling: React.FC<RepBillingProps> = ({
 
       const clientOrderNumber = generateUniqueOrderNumber(selectedLorry?.vehicleNumber || user?.username);
       const orderPayload: any = {
+        // When the bill was made on the phone; an offline bill keeps this time when it syncs later
+        billedAt: new Date().toISOString(),
         orderNumber: clientOrderNumber,
         customerId: selectedCustomerId,
         paymentMethod,
@@ -1501,7 +1507,7 @@ export const RepBilling: React.FC<RepBillingProps> = ({
     setCollectPrevBill(false);
     setChequeNumber('');
     setBankName('');
-    setChequeDate(new Date().toISOString().split('T')[0]);
+    setChequeDate(localYmd());
     setPartialCashReceived('');
     setCheckoutSuccessOrder(null);
     setEditingDiscountProductId(null);
@@ -4289,7 +4295,7 @@ export const RepBilling: React.FC<RepBillingProps> = ({
               </div>
 
               {/* Route Running Expenses Deductions Banner */}
-              {totalRepExpensesToday > 0 && (
+              {(totalRepExpensesToday > 0 || (billsDatePreset === 'today' && cashCollectionsToday > 0)) && (
                 <div className="p-2.5 rounded-xl bg-amber-50/90 border border-amber-200/90 flex items-center justify-between text-xs">
                   <div className="flex items-center gap-2">
                     <div className="w-6 h-6 rounded-lg bg-amber-200/60 text-amber-800 flex items-center justify-center font-bold shrink-0">
@@ -4305,7 +4311,10 @@ export const RepBilling: React.FC<RepBillingProps> = ({
                       -{formatMoney(totalRepExpensesToday)}
                     </span>
                     <span className="block text-[10px] text-slate-600 font-mono font-bold">
-                      Net Cash Handover: {formatMoney(Math.max(0, finishedBillsSummary.totalCash - totalRepExpensesToday))}
+                      {billsDatePreset === 'today' && cashCollectionsToday > 0 && (
+                        <span className="block">+ Cash debt collections: {formatMoney(cashCollectionsToday)}</span>
+                      )}
+                      Net Cash Handover: {formatMoney(Math.max(0, finishedBillsSummary.totalCash + (billsDatePreset === 'today' ? cashCollectionsToday : 0) - totalRepExpensesToday))}
                     </span>
                   </div>
                 </div>
@@ -4483,7 +4492,8 @@ export const RepBilling: React.FC<RepBillingProps> = ({
                   const isExpanded = expandedBillId === bill.id;
                   const totalItemsQty = bill.items.reduce((acc, i) => acc + i.quantity, 0);
                   const totalFreeQty = bill.items.reduce((acc, i) => acc + (i.freeQuantity || 0), 0);
-                  const creditDue = Math.max(0, bill.netTotal - (bill.cashReceived || 0));
+                  // Still owed on this bill now (a cheque bill owes nothing unless the cheque bounced)
+                  const creditDue = bill.status === 'CANCELLED' ? 0 : Math.max(0, (bill.paymentMethod === 'CHEQUE' ? (bill.balanceAmount || 0) : (bill.balanceAmount !== undefined ? bill.balanceAmount : Math.max(0, bill.netTotal - (bill.cashReceived || 0)))));
 
                   // Color Themes:
                   // Cash bills: Light Green
@@ -5003,6 +5013,7 @@ export const RepBilling: React.FC<RepBillingProps> = ({
         lorry={selectedLorry}
         user={user}
         routeExpenses={repExpenses}
+        cashCollections={billsDatePreset === 'today' ? cashCollectionsToday : 0}
       />
     </div>
   );

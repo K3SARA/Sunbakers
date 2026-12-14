@@ -18,6 +18,7 @@ import { CustomerPayment, Order } from '../types';
 import { ChequeService, ChequeStats } from '../services/api';
 import { useCurrency } from '../context/CurrencyContext';
 import { useLiveRefresh } from '../hooks/useLiveRefresh';
+import { localYmd } from '../utils/localDate';
 
 interface ChequesProps {
   onViewInvoice?: (order: Order) => void;
@@ -44,7 +45,7 @@ export const Cheques: React.FC<ChequesProps> = ({ onViewInvoice, isActive }) => 
 
   // Deposit Form State
   const [depositBank, setDepositBank] = useState<string>('Commercial Bank - Primary A/C');
-  const [depositDate, setDepositDate] = useState<string>(() => new Date().toISOString().split('T')[0]);
+  const [depositDate, setDepositDate] = useState<string>(() => localYmd());
 
   // Bounce Form State
   const [bounceReason, setBounceReason] = useState<string>('Insufficient Funds (Refer to Drawer)');
@@ -140,7 +141,7 @@ export const Cheques: React.FC<ChequesProps> = ({ onViewInvoice, isActive }) => 
 
     if (type === 'DEPOSIT') {
       setDepositBank(cheque.depositBank || 'Commercial Bank - Primary A/C');
-      setDepositDate(new Date().toISOString().split('T')[0]);
+      setDepositDate(localYmd());
     } else if (type === 'BOUNCE') {
       setBounceReason(cheque.bounceReason || 'Insufficient Funds (Refer to Drawer)');
       setBounceNotes('');

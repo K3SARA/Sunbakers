@@ -11,6 +11,19 @@ if (!process.env.TZ) process.env.TZ = 'Asia/Colombo';
 
 // YYYY-MM-DD of a moment in local (business) time. toISOString() gives the UTC date, which is the
 // previous day between midnight and 05:30 and clashed with daily counters (e.g. receipt numbers).
+// When the rep app actually made a bill/payment/expense. Offline items are sent later, and stamping
+// them with the sync time put them on the wrong day and the wrong loading trip. Accept the device
+// time if it is sane (not in the future, not older than 45 days); otherwise use the server time.
+const clientMoment = (v: unknown): Date | undefined => {
+  if (!v) return undefined;
+  const d = new Date(String(v));
+  const t = d.getTime();
+  if (!Number.isFinite(t)) return undefined;
+  const now = Date.now();
+  if (t > now + 10 * 60 * 1000 || t < now - 45 * 86400000) return undefined;
+  return d;
+};
+
 const localYmd = (d: Date) => {
   const x = new Date(d);
   return `${x.getFullYear()}-${String(x.getMonth() + 1).padStart(2, '0')}-${String(x.getDate()).padStart(2, '0')}`;
@@ -412,16 +425,23 @@ app.get('/api/users', async (_req: Request, res: Response) => {
     // Compute month-to-date sales progress for sales reps
     const enhancedUsers = await Promise.all(
       users.map(async (u) => {
+        // Same basis as the rep's own target screen: this rep's bills (not cancelled), after
+        // discounts, less returns charged to the rep. (Was: every bill on the lorry, cancelled included.)
         let actualSalesThisMonth = 0;
-        if (u.role === 'REP' && u.lorryId) {
-          const salesAgg = await prisma.order.aggregate({
-            _sum: { netTotal: true },
-            where: {
-              lorryId: u.lorryId,
-              createdAt: { gte: startOfMonth }
-            }
-          });
-          actualSalesThisMonth = salesAgg._sum.netTotal || 0;
+        if (u.role === 'REP') {
+          const [mOrders, mReturns] = await Promise.all([
+            prisma.order.findMany({
+              where: { status: { not: 'CANCELLED' }, createdAt: { gte: startOfMonth } },
+              select: { repId: true, lorryId: true, subtotal: true, discountAmount: true }
+            }),
+            prisma.orderReturn.findMany({
+              where: { createdAt: { gte: startOfMonth }, order: { status: { not: 'CANCELLED' } } },
+              select: { total: true, attributedLorryId: true, attributedRepId: true, order: { select: { lorryId: true } } }
+            })
+          ]);
+          const gross = mOrders.filter(o => orderBelongsToRep(o, u)).reduce((s, o) => s + Math.max(0, (o.subtotal || 0) - (o.discountAmount || 0)), 0);
+          const rets = mReturns.filter(r => returnBelongsToRep(r, u)).reduce((s, r) => s + (r.total || 0), 0);
+          actualSalesThisMonth = roundMoney(Math.max(0, gross - rets));
         }
 
         const monthlyTarget = u.monthlyTarget || 0;
@@ -2998,7 +3018,7 @@ app.get('/api/lorries/transfers', async (req: Request, res: Response) => {
     const transfers = await prisma.lorryTransfer.findMany({
       where,
       orderBy: { createdAt: 'desc' },
-      take: limit ? parseInt(limit as string, 10) : 50,
+      take: limit ? parseInt(limit as string, 10) : (date ? undefined : 200),
       include: {
         fromLorry: { include: { route: true } },
         toLorry: { include: { route: true } },
@@ -3050,10 +3070,11 @@ app.get('/api/lorries/:id/current-loading', async (req: Request, res: Response) 
             lorryId,
             createdAt: { gte: activeLoading.date }
           },
-          include: { customer: true },
+          include: { customer: true, allocations: { select: { amount: true, order: { select: { paymentMethod: true, createdAt: true } } } } },
           orderBy: { createdAt: 'desc' }
         })
       ]);
+      const routeCollectionsFlagged = routeCollections.map(p => ({ ...p, billCheque: isBillTimeCheque(p) }));
 
       // Show figures rebuilt from the real bills, not the stored running counters
       const live = await computeLoadingTotals(prisma, activeLoading.id);
@@ -3066,7 +3087,7 @@ app.get('/api/lorries/:id/current-loading', async (req: Request, res: Response) 
           return p ? { ...li, soldQty: roundQty(p.sold), freeQty: roundQty(p.free) } : { ...li, soldQty: 0, freeQty: 0 };
         }),
         customerReturns,
-        routeCollections
+        routeCollections: routeCollectionsFlagged
       });
     }
 
@@ -3328,6 +3349,7 @@ app.post('/api/lorries/:id/bills', async (req: Request, res: Response) => {
           const returnType = ret.returnType === 'RESALE' ? 'RESALE' : 'DAMAGE';
 
           orderReturnsToCreate.push({
+            createdAt: clientMoment(req.body.billedAt),
             productId: retProduct.id,
             quantity: retQty,
             unitPrice: retUnitPrice,
@@ -3416,6 +3438,7 @@ app.post('/api/lorries/:id/bills', async (req: Request, res: Response) => {
       // 3. Create Order
       const newOrder = await tx.order.create({
         data: {
+          createdAt: clientMoment(req.body.billedAt),
           orderNumber,
           paperBillNumber: paperBillNumber?.trim() || null,
           customerId,
@@ -3469,6 +3492,7 @@ app.post('/api/lorries/:id/bills', async (req: Request, res: Response) => {
         const chqPayment = await tx.customerPayment.create({
           data: {
             receiptNumber: rcptNum,
+            createdAt: clientMoment(req.body.billedAt),
             customerId,
             amount: netTotal,
             paymentMethod: 'CHEQUE',
@@ -3547,6 +3571,7 @@ app.post('/api/lorries/:id/bills', async (req: Request, res: Response) => {
           const paymentReceipt: any = await tx.customerPayment.create({
             data: {
               receiptNumber: rcptNum,
+              createdAt: clientMoment(req.body.billedAt),
               customerId,
               amount: applyAmt,
               paymentMethod: prevMethod,
@@ -3614,6 +3639,8 @@ app.post('/api/lorries/:id/bills', async (req: Request, res: Response) => {
 
       await roundQtyNoise(tx);
       if (activeLoading) await syncLoadingTotals(tx, activeLoading.id);
+      const momentLoadingId = await loadingForMoment(tx, lorryId, newOrder.createdAt);
+      if (momentLoadingId && momentLoadingId !== activeLoading?.id) await syncLoadingTotals(tx, momentLoadingId);
       return {
         ...newOrder,
         previousBillsSettled: settledReceipts,
@@ -4139,6 +4166,7 @@ app.post('/api/customers/:id/payments', async (req: Request, res: Response) => {
     const result = await prisma.$transaction(async (tx) => {
       const payment = await tx.customerPayment.create({
         data: {
+          createdAt: clientMoment(req.body.paidAt),
           receiptNumber,
           customerId: id,
           amount: payAmount,
@@ -4272,7 +4300,14 @@ app.post('/api/customers/:id/payments', async (req: Request, res: Response) => {
         include: { route: true }
       });
 
-      if (lorryId) await syncLoadingTotals(tx, await loadingForMoment(tx, lorryId, payment.createdAt));
+      if (lorryId) {
+        const momentId = await loadingForMoment(tx, lorryId, payment.createdAt);
+        await syncLoadingTotals(tx, momentId);
+        const open = await tx.lorryLoading.findFirst({
+          where: { lorryId, status: { in: ['LOADED', 'IN_TRANSIT'] } }, orderBy: { date: 'desc' }, select: { id: true }
+        });
+        if (open && open.id !== momentId) await syncLoadingTotals(tx, open.id);
+      }
       return { payment, allocations: allocationRecords, customer: updatedCustomer };
     });
 
@@ -4302,7 +4337,9 @@ app.get('/api/customers/:id/payments', async (req: Request, res: Response) => {
                 id: true,
                 orderNumber: true,
                 netTotal: true,
-                paperBillNumber: true
+                paperBillNumber: true,
+                paymentMethod: true,
+                createdAt: true
               }
             }
           }
@@ -4310,7 +4347,7 @@ app.get('/api/customers/:id/payments', async (req: Request, res: Response) => {
       },
       orderBy: { createdAt: 'desc' }
     });
-    res.json(payments);
+    res.json(payments.map(p => ({ ...p, billCheque: isBillTimeCheque(p) })));
   } catch (error: any) {
     res.status(500).json({ error: error.message });
   }
@@ -4344,7 +4381,9 @@ app.get('/api/customer-payments', async (req: Request, res: Response) => {
                 id: true,
                 orderNumber: true,
                 netTotal: true,
-                paperBillNumber: true
+                paperBillNumber: true,
+                paymentMethod: true,
+                createdAt: true
               }
             }
           }
@@ -4352,7 +4391,7 @@ app.get('/api/customer-payments', async (req: Request, res: Response) => {
       },
       orderBy: { createdAt: 'desc' }
     });
-    res.json(payments);
+    res.json(payments.map(p => ({ ...p, billCheque: isBillTimeCheque(p) })));
   } catch (error: any) {
     res.status(500).json({ error: error.message });
   }
@@ -4367,9 +4406,13 @@ app.delete('/api/customer-payments/:id', async (req: Request, res: Response) => 
       include: { allocations: true }
     });
 
+    // A bounced cheque was already taken off its bills and added back to the customer's balance
+    // when it bounced; reversing it again here counted the debt twice.
+    const alreadyReversed = (payment as any).chequeStatus === 'BOUNCED';
+
     await prisma.$transaction(async (tx) => {
       // Revert allocations from orders
-      for (const alloc of payment.allocations) {
+      for (const alloc of alreadyReversed ? [] : payment.allocations) {
         const order = await tx.order.findUnique({ where: { id: alloc.orderId } });
         if (order) {
           const newPaid = Math.max(0, (order.paidAmount || 0) - alloc.amount);
@@ -4389,12 +4432,15 @@ app.delete('/api/customer-payments/:id', async (req: Request, res: Response) => 
         await tx.billPaymentAllocation.delete({ where: { id: alloc.id } });
       }
 
-      await tx.customer.update({
-        where: { id: payment.customerId },
-        data: {
-          outstandingBalance: { increment: payment.amount }
-        }
-      });
+      if (!alreadyReversed) {
+        await tx.customer.update({
+          where: { id: payment.customerId },
+          data: {
+            outstandingBalance: { increment: payment.amount }
+          }
+        });
+      }
+      await tx.billPaymentAllocation.deleteMany({ where: { paymentId: id } });
 
       await tx.customerPayment.delete({
         where: { id }
@@ -4720,13 +4766,14 @@ app.get('/api/orders', async (req: Request, res: Response) => {
         lorry: true,
         route: true,
         items: { include: { product: true } },
-        returns: { include: { product: true } }
+        returns: { include: { product: true } },
+        allocations: { select: { amount: true, payment: { select: { chequeStatus: true } } } }
       },
       orderBy: { createdAt: 'desc' },
       take: limit ? parseInt(limit as string, 10) : undefined
     });
 
-    res.json(orders);
+    res.json(orders.map(withBillingSplit));
   } catch (error: any) {
     res.status(500).json({ error: error.message });
   }
@@ -4743,10 +4790,11 @@ app.get('/api/orders/:id', async (req: Request, res: Response) => {
         lorry: true,
         route: true,
         items: { include: { product: true } },
-        returns: { include: { product: true } }
+        returns: { include: { product: true } },
+        allocations: { select: { amount: true, payment: { select: { chequeStatus: true } } } }
       }
     });
-    res.json(order);
+    res.json(withBillingSplit(order));
   } catch (error: any) {
     res.status(404).json({ error: 'Order not found' });
   }
@@ -4974,6 +5022,7 @@ app.post('/api/orders', async (req: Request, res: Response) => {
           const returnType = ret.returnType === 'RESALE' ? 'RESALE' : 'DAMAGE';
 
           orderReturnsToCreate.push({
+            createdAt: clientMoment(req.body.billedAt),
             productId: retProduct.id,
             quantity: retQty,
             unitPrice: retUnitPrice,
@@ -5059,6 +5108,7 @@ app.post('/api/orders', async (req: Request, res: Response) => {
 
       const createdOrder = await tx.order.create({
         data: {
+          createdAt: clientMoment(req.body.billedAt),
           orderNumber,
           paperBillNumber: paperBillNumber?.trim() || null,
           customerId: customer.id,
@@ -5107,6 +5157,7 @@ app.post('/api/orders', async (req: Request, res: Response) => {
         const chqPayment = await tx.customerPayment.create({
           data: {
             receiptNumber: rcptNum,
+            createdAt: clientMoment(req.body.billedAt),
             customerId: customer.id,
             amount: netTotal,
             paymentMethod: 'CHEQUE',
@@ -5195,6 +5246,7 @@ app.post('/api/orders', async (req: Request, res: Response) => {
           const paymentReceipt: any = await tx.customerPayment.create({
             data: {
               receiptNumber: rcptNum,
+              createdAt: clientMoment(req.body.billedAt),
               customerId: customer.id,
               amount: applyAmt,
               paymentMethod: prevBill.paymentMethod || 'CASH',
@@ -5270,7 +5322,7 @@ app.put('/api/orders/:id/edit', async (req: Request, res: Response) => {
     const updated = await prisma.$transaction(async (tx) => {
       const existing = await tx.order.findUniqueOrThrow({
         where: { id },
-        include: { items: true, customer: true, lorry: true }
+        include: { items: true, customer: true, lorry: true, allocations: { select: { id: true } } }
       });
       if (existing.status === 'CANCELLED') throw new Error('Cancelled bills cannot be edited.');
 
@@ -5397,7 +5449,8 @@ app.put('/api/orders/:id/edit', async (req: Request, res: Response) => {
 
       const returnAmount = existing.returnAmount || 0;
       const netTotal = Math.max(0, Math.round((subtotal - discount - returnAmount) * 100) / 100);
-      const paid = Math.max(existing.paidAmount || 0, existing.cashReceived || 0);
+      // paidAmount follows every later payment (and bounces); cashReceived is only a fallback for old bills
+      const paid = (existing.paidAmount || 0) > 0 || existing.allocations.length > 0 ? (existing.paidAmount || 0) : (existing.cashReceived || 0);
 
       const oldBalance = existing.balanceAmount > 0 ? existing.balanceAmount : Math.max(0, existing.netTotal - paid);
       const newBalance = Math.max(0, netTotal - paid);
@@ -5463,10 +5516,27 @@ app.patch('/api/orders/:id/status', async (req: Request, res: Response) => {
     const updated = await prisma.$transaction(async (tx) => {
       const existing = await tx.order.findUniqueOrThrow({
         where: { id },
-        include: { items: true, customer: true }
+        include: { items: true, customer: true, returns: true, allocations: { select: { amount: true, payment: { select: { chequeStatus: true } } } } }
       });
 
       if (status === 'CANCELLED' && existing.status !== 'CANCELLED') {
+        // Returns taken on this bill are void too: take the goods back out of stock
+        for (const ret of existing.returns) {
+          const isResale = ret.returnType === 'RESALE';
+          await tx.product.update({
+            where: { id: ret.productId },
+            data: isResale ? { currentStock: { decrement: ret.quantity } } : { damageStock: { decrement: ret.quantity } }
+          });
+          await tx.stockMovement.create({
+            data: {
+              productId: ret.productId,
+              type: 'ADJUSTMENT',
+              quantity: -ret.quantity,
+              referenceId: existing.orderNumber,
+              notes: `Bill ${existing.paperBillNumber || existing.orderNumber} cancelled; ${isResale ? 'good' : 'damaged'} return reversed`
+            }
+          });
+        }
         for (const item of existing.items) {
           const restoreQty = item.quantity + (item.freeQuantity || 0);
 
@@ -5504,15 +5574,34 @@ app.patch('/api/orders/:id/status', async (req: Request, res: Response) => {
           });
         }
 
-        // Only revert the unpaid credit portion of this bill from customer balance
-        const creditToRevert = existing.balanceAmount > 0
-          ? existing.balanceAmount
-          : (existing.paymentStatus === 'UNPAID' ? existing.netTotal : 0);
+        // Undo exactly what this bill did to the customer's balance when it was made: the credit it
+        // added, less any excess return credit it gave. Payments made on it later stay with the customer
+        // as credit. (Was: only the part still unpaid, so a later payment on a cancelled bill vanished.)
+        const atBillingCredit = splitBillAtBilling(existing as any).credit;
+        const excessReturnCredit = Math.max(0, (existing.returnAmount || 0) - Math.max(0, (existing.subtotal || 0) - (existing.discountAmount || 0)));
+        const balanceEffect = roundMoney(atBillingCredit - excessReturnCredit);
 
-        if (creditToRevert > 0 && existing.customer.code !== 'WALK-IN') {
+        // A cheque bill's own cheque receipt is void with the bill (it never changed the balance)
+        if (existing.paymentMethod === 'CHEQUE') {
+          const chequeReceipts = await tx.customerPayment.findMany({
+            where: { paymentMethod: 'CHEQUE', allocations: { some: { orderId: existing.id } } },
+            include: { allocations: { select: { orderId: true, order: { select: { paymentMethod: true, createdAt: true } } } } }
+          });
+          for (const p of chequeReceipts) {
+            if (!isBillTimeCheque(p) || p.allocations.some(a => a.orderId !== existing.id)) continue;
+            // A bounced bill cheque had put the bill back on the balance: take that off too
+            if ((p as any).chequeStatus === 'BOUNCED' && existing.customer.code !== 'WALK-IN') {
+              await tx.customer.update({ where: { id: existing.customerId }, data: { outstandingBalance: { decrement: p.amount } } });
+            }
+            await tx.billPaymentAllocation.deleteMany({ where: { paymentId: p.id } });
+            await tx.customerPayment.delete({ where: { id: p.id } });
+          }
+        }
+
+        if (Math.abs(balanceEffect) > 0.009 && existing.customer.code !== 'WALK-IN') {
           await tx.customer.update({
             where: { id: existing.customerId },
-            data: { outstandingBalance: { decrement: creditToRevert } }
+            data: { outstandingBalance: { decrement: balanceEffect } }
           });
         }
       }
@@ -5559,7 +5648,7 @@ app.get('/api/reports/dashboard-stats', async (req: Request, res: Response) => {
             lte: endDate
           }
         },
-        include: { customer: true, lorry: true, route: true, allocations: { select: { amount: true } } },
+        include: { customer: true, lorry: true, route: true, allocations: { select: { amount: true, payment: { select: { chequeStatus: true } } } } },
         orderBy: { createdAt: 'desc' }
       }),
       prisma.product.findMany({
@@ -5597,7 +5686,8 @@ app.get('/api/reports/dashboard-stats', async (req: Request, res: Response) => {
             gte: startDate,
             lte: endDate
           }
-        }
+        },
+        include: { allocations: { select: { amount: true, order: { select: { paymentMethod: true, createdAt: true } } } } }
       }),
       prisma.user.findMany({
         where: { role: 'REP' },
@@ -5625,7 +5715,9 @@ app.get('/api/reports/dashboard-stats', async (req: Request, res: Response) => {
     }, 0);
     const expensesToday = (periodExpenses as any[]).reduce((acc: number, exp: any) => acc + exp.amount, 0);
     const netProfitToday = revenueToday - expensesToday;
-    const creditCollectionsToday = (customerPaymentsPeriod || []).reduce((acc: number, p: any) => acc + p.amount, 0);
+    // Money collected on old dues: not a cheque bill's own cheque (counted with the bill) or a bounced cheque
+    const duesPayments = (customerPaymentsPeriod || []).filter((p: any) => p.chequeStatus !== 'BOUNCED' && !isBillTimeCheque(p));
+    const creditCollectionsToday = roundMoney(duesPayments.reduce((acc: number, p: any) => acc + p.amount, 0));
 
     // Sales Reps live performance breakdown
 
@@ -5701,7 +5793,7 @@ app.get('/api/reports/dashboard-stats', async (req: Request, res: Response) => {
 
     const repLiveStatus = (reps as any[]).map((r: any) => {
       const repOrdersToday = validOrders.filter((o: any) => orderBelongsToRep(o, r));
-      const repPaymentsToday = (customerPaymentsPeriod || []).filter((p: any) => p.lorryId === r.lorryId);
+      const repPaymentsToday = duesPayments.filter((p: any) => !!r.lorryId && p.lorryId === r.lorryId);
       const grossTodaySales = repOrdersToday.reduce((acc: number, o: any) => acc + Math.max(0, (o.subtotal || 0) - (o.discountAmount || 0)), 0);
       const todayReturnsDeducted = (periodReturns as any[])
         .filter((ret: any) => returnBelongsToRep(ret, r))
@@ -5789,12 +5881,17 @@ app.get('/api/reports/dashboard-stats', async (req: Request, res: Response) => {
 // A loading's trip runs from its loading time until the same lorry's next loading.
 // Bill value is split the way it was settled when the bill was made: later collections raise
 // paidAmount/cashReceived and add allocations, so those are taken back out.
-const splitBillAtBilling = (o: { netTotal: number | null; paidAmount: number | null; cashReceived: number | null; paymentMethod: string | null; allocations: { amount: number }[] }) => {
+// paidAmount is kept in step with every later payment (raised on allocation, lowered when a payment is
+// voided or its cheque bounces). So paid-at-billing = paidAmount less the later payments still standing.
+// A bounced cheque was already taken back out of paidAmount, so it must not be subtracted again.
+// (cashReceived is not reliable here: it is not lowered when a cheque bounces.)
+const splitBillAtBilling = (o: { netTotal: number | null; paidAmount: number | null; cashReceived: number | null; paymentMethod: string | null; allocations: { amount: number; payment?: { chequeStatus: string | null } | null }[] }) => {
   const net = o.netTotal || 0;
   if (o.paymentMethod === 'CHEQUE') return { paid: net, credit: 0 };
-  const paidNow = Math.min(net, Math.max(o.paidAmount || 0, o.cashReceived || 0));
-  const later = o.allocations.reduce((s, a) => s + (a.amount || 0), 0);
-  const paid = roundMoney(Math.max(0, paidNow - later));
+  const allocs = o.allocations || [];
+  const base = (o.paidAmount || 0) > 0 || allocs.length > 0 ? (o.paidAmount || 0) : (o.cashReceived || 0);
+  const later = allocs.filter(a => a.payment?.chequeStatus !== 'BOUNCED').reduce((s, a) => s + (a.amount || 0), 0);
+  const paid = roundMoney(Math.min(net, Math.max(0, Math.min(net, base) - later)));
   return { paid, credit: roundMoney(Math.max(0, net - paid)) };
 };
 
@@ -5817,6 +5914,27 @@ const rangeDays = (from: unknown, to: unknown) => {
   return Number.isFinite(ms) && ms > 0 ? Math.max(1, Math.round(ms / 86400000)) : 1;
 };
 
+// The cheque receipt written when a bill itself is paid by cheque. It is part of that bill, not a
+// collection of old dues, so collection totals leave it out.
+const isBillTimeCheque = (p: any) =>
+  p.paymentMethod === 'CHEQUE' &&
+  Array.isArray(p.allocations) && p.allocations.length > 0 &&
+  p.allocations.every((a: any) => a.order?.paymentMethod === 'CHEQUE' &&
+    Math.abs(new Date(a.order.createdAt).getTime() - new Date(p.createdAt).getTime()) < 10 * 60 * 1000);
+
+// How a bill was settled when it was made: cash taken, paid (cash or cheque) and left on credit.
+// Later collections raise cashReceived/paidAmount, so screens summing those mixed them in.
+const withBillingSplit = (o: any) => {
+  const { allocations, ...rest } = o;
+  const split = splitBillAtBilling({ ...o, allocations: allocations || [] });
+  return {
+    ...rest,
+    paidAtBilling: split.paid,
+    cashAtBilling: o.paymentMethod === 'CHEQUE' ? 0 : split.paid,
+    creditAtBilling: split.credit
+  };
+};
+
 async function computeLoadingTotals(db: any, loadingId: string) {
   const ld = await db.lorryLoading.findUnique({ where: { id: loadingId }, select: { id: true, lorryId: true, date: true } });
   if (!ld) return null;
@@ -5829,7 +5947,7 @@ async function computeLoadingTotals(db: any, loadingId: string) {
       where: { lorryId: ld.lorryId, status: { not: 'CANCELLED' }, createdAt },
       select: {
         netTotal: true, paidAmount: true, cashReceived: true, paymentMethod: true,
-        allocations: { select: { amount: true } },
+        allocations: { select: { amount: true, payment: { select: { chequeStatus: true } } } },
         items: { select: { productId: true, quantity: true, freeQuantity: true } }
       }
     }),
@@ -5911,7 +6029,7 @@ async function loadTripMoney(loads: { id: string; lorryId: string; date: Date }[
     prisma.lorryLoading.findMany({ where: { lorryId: { in: lorryIds }, date: { gte: since } }, select: { id: true, lorryId: true, date: true }, orderBy: { date: 'asc' } }),
     prisma.order.findMany({
       where: { lorryId: { in: lorryIds }, status: { not: 'CANCELLED' }, createdAt: { gte: since } },
-      select: { id: true, lorryId: true, createdAt: true, netTotal: true, paidAmount: true, cashReceived: true, paymentMethod: true, allocations: { select: { amount: true } }, items: { select: { quantity: true, freeQuantity: true } } }
+      select: { id: true, lorryId: true, createdAt: true, netTotal: true, paidAmount: true, cashReceived: true, paymentMethod: true, allocations: { select: { amount: true, payment: { select: { chequeStatus: true } } } }, items: { select: { quantity: true, freeQuantity: true } } }
     }),
     prisma.customerPayment.findMany({
       where: { lorryId: { in: lorryIds }, createdAt: { gte: since } },
@@ -5976,7 +6094,8 @@ app.get('/api/reports/lorry-performance', async (req: Request, res: Response) =>
           items: { include: { product: true } }
         },
         orderBy: { createdAt: 'desc' },
-        take: 100
+        // Only cap the unfiltered view; a date range must include every loading or the totals are short
+        ...(from || to ? {} : { take: 300 })
       }),
       prisma.lorry.findMany({
         include: { route: true },
@@ -6091,7 +6210,7 @@ app.get('/api/reports/loadings/:id', async (req: Request, res: Response) => {
           id: true, orderNumber: true, paperBillNumber: true, createdAt: true, repId: true,
           netTotal: true, cashReceived: true, paidAmount: true, balanceAmount: true, returnAmount: true,
           discountAmount: true, paymentMethod: true, paymentStatus: true,
-          allocations: { select: { amount: true } },
+          allocations: { select: { amount: true, payment: { select: { chequeStatus: true } } } },
           customer: { select: { name: true, code: true } },
           _count: { select: { items: true } }
         },
@@ -6274,7 +6393,7 @@ app.get('/api/reports/payments-received', async (req: Request, res: Response) =>
           customer: { select: { name: true, code: true, route: { select: { name: true, code: true } } } },
           route: { select: { name: true, code: true } },
           lorry: { select: { vehicleNumber: true, driverName: true } },
-          allocations: { select: { amount: true } }
+          allocations: { select: { amount: true, payment: { select: { chequeStatus: true } } } }
         },
         orderBy: { createdAt: 'desc' }
       }),
@@ -6302,9 +6421,8 @@ app.get('/api/reports/payments-received', async (req: Request, res: Response) =>
     }));
 
     for (const o of bills) {
-      const paid = Math.max(o.paidAmount || 0, o.cashReceived || 0);
-      const allocated = o.allocations.reduce((s, a) => s + (a.amount || 0), 0);
-      const atBilling = Math.min(o.netTotal || 0, paid) - allocated;
+      // A cheque bill's cheque is listed as its own receipt, so the bill adds nothing here
+      const atBilling = o.paymentMethod === 'CHEQUE' ? 0 : billTimePaid(o);
       if (atBilling <= 0.009) continue;
       const method = o.paymentMethod === 'CREDIT' || !o.paymentMethod ? 'CASH' : o.paymentMethod;
       entries.push({
@@ -6549,7 +6667,7 @@ app.get('/api/reports/rep-performance', async (req: Request, res: Response) => {
         include: {
           customer: true,
           lorry: { include: { route: true } },
-          allocations: { select: { amount: true } }
+          allocations: { select: { amount: true, payment: { select: { chequeStatus: true } } } }
         },
         orderBy: { createdAt: 'desc' }
       }),
@@ -6693,6 +6811,9 @@ app.get('/api/reports/rep-performance', async (req: Request, res: Response) => {
         cashReceived: o.cashReceived,
         paidAmount: o.paidAmount,
         balanceAmount: o.balanceAmount,
+        // As at billing (matches the rep summary's paid / credit split)
+        paidAtBilling: billTimePaid(o),
+        creditAtBilling: billTimeCredit(o),
         paymentMethod: o.paymentMethod,
         paymentStatus: o.paymentStatus,
         chequeNumber: (o as any).chequeNumber || null,
@@ -6920,7 +7041,7 @@ app.get('/api/reports/route-sales', async (req: Request, res: Response) => {
           paymentMethod: true,
           paymentStatus: true,
           paidAmount: true,
-          allocations: { select: { amount: true } }
+          allocations: { select: { amount: true, payment: { select: { chequeStatus: true } } } }
         }
       })
     ]);
@@ -7169,7 +7290,7 @@ app.get('/api/reports/sales-summary', async (req: Request, res: Response) => {
         route: true,
         items: { include: { product: true } },
         returns: { include: { product: true } },
-        allocations: { select: { amount: true } }
+        allocations: { select: { amount: true, payment: { select: { chequeStatus: true } } } }
       },
       orderBy: { createdAt: 'desc' }
     });
@@ -7192,7 +7313,7 @@ app.get('/api/reports/sales-summary', async (req: Request, res: Response) => {
       totalCash,
       totalCheque,
       totalCredit,
-      orders
+      orders: orders.map(withBillingSplit)
     });
   } catch (error: any) {
     res.status(500).json({ error: error.message });
@@ -7487,7 +7608,7 @@ app.get('/api/reports/profit-and-loss', async (req: Request, res: Response) => {
             include: { route: true }
           },
           route: true,
-          allocations: { select: { amount: true } },
+          allocations: { select: { amount: true, payment: { select: { chequeStatus: true } } } },
           returns: { select: { productId: true, quantity: true, returnType: true, product: { select: { costPrice: true } } } }
         },
         orderBy: { createdAt: 'desc' }
@@ -7992,8 +8113,12 @@ app.post('/api/expenses', async (req: Request, res: Response) => {
     });
     const expenseNumber = `EXP-${todayStr}-${(countToday + 1).toString().padStart(4, '0')}`;
 
-    // Auto-link active loading if lorryId is specified without loadingId
+    // Auto-link the loading trip. A timestamped expense (rep app, possibly synced later) goes to the
+    // trip it was spent on; a date-only office entry goes to the lorry's open loading.
     let finalLoadingId = loadingId || null;
+    if (lorryId && !finalLoadingId && typeof date === 'string' && date.includes('T') && clientMoment(date)) {
+      finalLoadingId = await loadingForMoment(prisma, lorryId, expenseDate);
+    }
     if (lorryId && !finalLoadingId) {
       const activeLoading = await prisma.lorryLoading.findFirst({
         where: {
@@ -8834,6 +8959,22 @@ app.delete('/api/hr/employees/:id', async (req: Request, res: Response) => {
   }
 });
 
+// One attendance row per employee per day. Rows were keyed on midnight in whatever time zone the
+// server ran in (UTC on Railway, Sri Lanka on desktop). Look for the day's row under either key so a
+// re-mark updates it instead of adding a second row for the same day (which doubled worked days).
+async function saveAttendance(employeeId: string, dateInput: unknown, fields: Record<string, any>) {
+  const raw = dateInput ? String(dateInput) : '';
+  const ymd = /^\d{4}-\d{2}-\d{2}/.test(raw) ? raw.slice(0, 10) : localYmd(raw ? new Date(raw) : new Date());
+  const [y, m, d] = ymd.split('-').map(Number);
+  const localKey = new Date(y, m - 1, d, 0, 0, 0, 0);
+  const utcKey = new Date(Date.UTC(y, m - 1, d));
+  const existing = await prisma.attendance.findFirst({ where: { employeeId, date: { in: [localKey, utcKey] } } });
+  if (existing) {
+    return prisma.attendance.update({ where: { id: existing.id }, data: fields, include: { employee: true } });
+  }
+  return prisma.attendance.create({ data: { employeeId, date: localKey, ...fields }, include: { employee: true } });
+}
+
 // 12.2 DAILY ATTENDANCE
 app.get('/api/hr/attendance', async (req: Request, res: Response) => {
   try {
@@ -8902,33 +9043,12 @@ app.post('/api/hr/attendance', async (req: Request, res: Response) => {
       return res.status(400).json({ error: 'Employee ID is required.' });
     }
 
-    const attendanceDate = date ? new Date(date) : new Date();
-    attendanceDate.setHours(0, 0, 0, 0);
-
-    const record = await prisma.attendance.upsert({
-      where: {
-        employeeId_date: {
-          employeeId,
-          date: attendanceDate
-        }
-      },
-      update: {
-        status: status || 'PRESENT',
-        checkInTime: checkInTime || null,
-        checkOutTime: checkOutTime || null,
-        otHours: parseFloat(otHours) || 0.0,
-        notes: notes !== undefined ? notes : undefined
-      },
-      create: {
-        employeeId,
-        date: attendanceDate,
-        status: status || 'PRESENT',
-        checkInTime: checkInTime || null,
-        checkOutTime: checkOutTime || null,
-        otHours: parseFloat(otHours) || 0.0,
-        notes: notes || null
-      },
-      include: { employee: true }
+    const record = await saveAttendance(employeeId, date, {
+      status: status || 'PRESENT',
+      checkInTime: checkInTime || null,
+      checkOutTime: checkOutTime || null,
+      otHours: parseFloat(otHours) || 0.0,
+      notes: notes !== undefined ? (notes || null) : undefined
     });
 
     res.json(record);
@@ -8940,9 +9060,6 @@ app.post('/api/hr/attendance', async (req: Request, res: Response) => {
 app.post('/api/hr/attendance/bulk', async (req: Request, res: Response) => {
   try {
     const { date, records, markAllPresent } = req.body;
-    const attendanceDate = date ? new Date(date) : new Date();
-    attendanceDate.setHours(0, 0, 0, 0);
-
     let rowsToProcess = records;
 
     if (markAllPresent) {
@@ -8964,29 +9081,12 @@ app.post('/api/hr/attendance/bulk', async (req: Request, res: Response) => {
     const saved: any[] = [];
     for (const r of rowsToProcess) {
       if (!r.employeeId) continue;
-      const rec = await prisma.attendance.upsert({
-        where: {
-          employeeId_date: {
-            employeeId: r.employeeId,
-            date: attendanceDate
-          }
-        },
-        update: {
-          status: r.status || 'PRESENT',
-          checkInTime: r.checkInTime || null,
-          checkOutTime: r.checkOutTime || null,
-          otHours: parseFloat(r.otHours) || 0.0,
-          notes: r.notes || null
-        },
-        create: {
-          employeeId: r.employeeId,
-          date: attendanceDate,
-          status: r.status || 'PRESENT',
-          checkInTime: r.checkInTime || null,
-          checkOutTime: r.checkOutTime || null,
-          otHours: parseFloat(r.otHours) || 0.0,
-          notes: r.notes || null
-        }
+      const rec = await saveAttendance(r.employeeId, date, {
+        status: r.status || 'PRESENT',
+        checkInTime: r.checkInTime || null,
+        checkOutTime: r.checkOutTime || null,
+        otHours: parseFloat(r.otHours) || 0.0,
+        notes: r.notes || null
       });
       saved.push(rec);
     }
@@ -9178,21 +9278,39 @@ app.get('/api/hr/payroll/preview/:employeeId', async (req: Request, res: Respons
     let salesCommission = 0;
     let monthlySalesTotal = 0;
     if (employee.commissionRate > 0 && (employee.lorryId || employee.userId)) {
-      const orderWhere: any = {
-        status: { not: 'CANCELLED' },
-        createdAt: { gte: startOfMonth, lte: endOfMonth }
-      };
-      if (employee.lorryId) {
-        orderWhere.lorryId = employee.lorryId;
+      // Commission is on the month's sales on the same basis as the rep's targets: bills (not cancelled)
+      // after discounts, less returns charged back. A rep login is matched by rep; a driver by lorry.
+      // (Was: lorry bills' netTotal, and with no lorry set there was no filter at all, so the whole
+      // company's sales were used.)
+      const linkedUser = employee.userId
+        ? await prisma.user.findUnique({ where: { id: employee.userId }, select: { id: true, role: true, lorryId: true } })
+        : null;
+      const asRep = linkedUser && linkedUser.role === 'REP'
+        ? { id: linkedUser.id, lorryId: linkedUser.lorryId || employee.lorryId || null }
+        : null;
+      const byLorry = !asRep && employee.lorryId ? employee.lorryId : null;
+
+      if (asRep || byLorry) {
+        const range = { gte: startOfMonth, lte: endOfMonth };
+        const [mOrders, mReturns] = await Promise.all([
+          prisma.order.findMany({
+            where: { status: { not: 'CANCELLED' }, createdAt: range },
+            select: { repId: true, lorryId: true, subtotal: true, discountAmount: true }
+          }),
+          prisma.orderReturn.findMany({
+            where: { createdAt: range, order: { status: { not: 'CANCELLED' } } },
+            select: { total: true, attributedLorryId: true, attributedRepId: true, sourceOrderId: true, order: { select: { lorryId: true } } }
+          })
+        ]);
+        const ownsOrder = (o: any) => asRep ? orderBelongsToRep(o, asRep) : o.lorryId === byLorry;
+        const ownsReturn = (r: any) => asRep
+          ? returnBelongsToRep(r, asRep)
+          : (r.attributedLorryId || ((r.sourceOrderId || r.attributedRepId) ? null : r.order?.lorryId)) === byLorry;
+        const gross = mOrders.filter(ownsOrder).reduce((acc, o) => acc + Math.max(0, (o.subtotal || 0) - (o.discountAmount || 0)), 0);
+        const rets = mReturns.filter(ownsReturn).reduce((acc, r) => acc + (r.total || 0), 0);
+        monthlySalesTotal = roundMoney(Math.max(0, gross - rets));
+        salesCommission = Math.round((monthlySalesTotal * employee.commissionRate) / 100);
       }
-
-      const deliveredOrders = await prisma.order.findMany({
-        where: orderWhere,
-        select: { netTotal: true }
-      });
-
-      monthlySalesTotal = deliveredOrders.reduce((acc: number, o: any) => acc + o.netTotal, 0);
-      salesCommission = Math.round((monthlySalesTotal * employee.commissionRate) / 100);
     }
 
     const grossEarnings = basicSalary + otAmount + allowances + salesCommission;

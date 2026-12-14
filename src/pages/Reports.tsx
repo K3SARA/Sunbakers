@@ -276,9 +276,9 @@ export const Reports: React.FC<ReportsProps> = ({ isActive, onViewInvoice, onEdi
       repReport.repSummaries.forEach((r) => {
         csvContent += `"${r.fullName}","${r.phone || ''}","${r.username || ''}","${r.status}","${r.vehicleNumber || ''}","${r.routeName || ''}",${r.periodTarget ?? r.dailyTarget},${r.periodSales},${r.dailyAchievementPercentage},${r.monthToDateSales},${r.monthlyTarget},${r.monthlyAchievementPercentage},${r.periodCash},${r.periodCredit},${Math.round(r.cashRatio)},${r.ordersCount}\n`;
       });
-      csvContent += '\nOrder Number,Paper Bill,Date,Rep,Customer,Route,Lorry,Net Total,Cash Received,Payment Method,Payment Status\n';
+      csvContent += '\nOrder Number,Paper Bill,Date,Rep,Customer,Route,Lorry,Net Total,Paid on Bill,Credit Given,Balance Now,Payment Method,Payment Status\n';
       repReport.repOrders.forEach((o) => {
-        csvContent += `"${o.orderNumber}","${o.paperBillNumber || ''}","${new Date(o.createdAt).toLocaleDateString()}","${o.repName}","${o.customerName}","${o.routeName || ''}","${o.vehicleNumber || ''}",${o.netTotal},${o.cashReceived},"${o.paymentMethod}","${o.paymentStatus}"\n`;
+        csvContent += `"${o.orderNumber}","${o.paperBillNumber || ''}","${new Date(o.createdAt).toLocaleDateString()}","${o.repName}","${o.customerName}","${o.routeName || ''}","${o.vehicleNumber || ''}",${o.netTotal},${o.paidAtBilling ?? o.cashReceived},${o.creditAtBilling ?? ''},${o.balanceAmount ?? ''},"${o.paymentMethod}","${o.paymentStatus}"\n`;
       });
     }
 
@@ -474,8 +474,10 @@ export const Reports: React.FC<ReportsProps> = ({ isActive, onViewInvoice, onEdi
             o.lorry?.vehicleNumber || 'Warehouse', m(o.subtotal), m(o.discountAmount), m(o.netTotal),
             o.paymentMethod || '', o.status
           ]),
-          footer: ['TOTAL', '', '', '', '', m(orders.reduce((a, o) => a + (o.subtotal || 0), 0)),
-            m(orders.reduce((a, o) => a + (o.discountAmount || 0), 0)), m(orders.reduce((a, o) => a + (o.netTotal || 0), 0)), '', '']
+          // Cancelled bills are listed but not totalled (matches Net Sales above)
+          footer: ['TOTAL', '', '', '', '', m(orders.filter((o) => o.status !== 'CANCELLED').reduce((a, o) => a + (o.subtotal || 0), 0)),
+            m(orders.filter((o) => o.status !== 'CANCELLED').reduce((a, o) => a + (o.discountAmount || 0), 0)),
+            m(orders.filter((o) => o.status !== 'CANCELLED').reduce((a, o) => a + (o.netTotal || 0), 0)), '', '']
         }]
       };
     } else if (activeTab === 'STOCK') {
@@ -582,15 +584,16 @@ export const Reports: React.FC<ReportsProps> = ({ isActive, onViewInvoice, onEdi
             title: `Rep Bills (${printOrders.length})`,
             columns: [
               { label: 'Bill #' }, { label: 'Date' }, { label: 'Rep' }, { label: 'Customer' }, { label: 'Route' },
-              { label: 'Net Total', align: 'right' }, { label: 'Cash', align: 'right' }, { label: 'Balance', align: 'right' },
-              { label: 'Method' }, { label: 'Status' }
+              { label: 'Net Total', align: 'right' }, { label: 'Paid on Bill', align: 'right' }, { label: 'Credit Given', align: 'right' },
+              { label: 'Balance Now', align: 'right' }, { label: 'Method' }, { label: 'Status' }
             ],
             rows: printOrders.map((o) => [
               o.paperBillNumber || o.orderNumber, fmtDate(o.createdAt), o.repName, o.customerName, o.routeName || '',
-              m(o.netTotal), m(o.cashReceived), m(o.balanceAmount), o.paymentMethod, o.paymentStatus
+              m(o.netTotal), m(o.paidAtBilling ?? o.cashReceived), m(o.creditAtBilling ?? 0), m(o.balanceAmount), o.paymentMethod, o.paymentStatus
             ]),
             footer: ['TOTAL', '', '', '', '', m(printOrders.reduce((a, o) => a + (o.netTotal || 0), 0)),
-              m(printOrders.reduce((a, o) => a + (o.cashReceived || 0), 0)),
+              m(printOrders.reduce((a, o) => a + (o.paidAtBilling ?? o.cashReceived ?? 0), 0)),
+              m(printOrders.reduce((a, o) => a + (o.creditAtBilling ?? 0), 0)),
               m(printOrders.reduce((a, o) => a + (o.balanceAmount || 0), 0)), '', '']
           },
           ...detailTables
@@ -1707,7 +1710,7 @@ export const Reports: React.FC<ReportsProps> = ({ isActive, onViewInvoice, onEdi
                         <th className="py-3 px-3.5">Retail Client</th>
                         <th className="py-3 px-3.5">Route / Lorry</th>
                         <th className="py-3 px-3.5 text-right">Net Total</th>
-                        <th className="py-3 px-3.5 text-right">Cash Received</th>
+                        <th className="py-3 px-3.5 text-right" title="Paid on the bill when it was made (cash or cheque)">Paid on Bill</th>
                         <th className="py-3 px-3.5">Method</th>
                         <th className="py-3 px-3.5 text-center">Status</th>
                         {(onViewInvoice || onEditBill) && <th className="py-3 px-3.5 text-right">Action</th>}
@@ -1750,7 +1753,7 @@ export const Reports: React.FC<ReportsProps> = ({ isActive, onViewInvoice, onEdi
                               {formatMoney(ord.netTotal)}
                             </td>
                             <td className="py-3 px-3.5 text-right font-mono text-emerald-700 font-semibold">
-                              {formatMoney(ord.cashReceived)}
+                              {formatMoney(ord.paidAtBilling ?? ord.cashReceived)}
                             </td>
                             <td className="py-3 px-3.5">
                               <span className="font-semibold text-slate-700">{ord.paymentMethod}</span>
@@ -2158,7 +2161,7 @@ export const Reports: React.FC<ReportsProps> = ({ isActive, onViewInvoice, onEdi
                         <td className="py-3 px-3.5 font-semibold text-slate-900">{o.customer.name}</td>
                         <td className="py-3 px-3.5 text-right font-mono text-slate-600">{formatMoney(o.subtotal)}</td>
                         <td className="py-3 px-3.5 text-right font-mono font-bold text-slate-900">{formatMoney(o.netTotal)}</td>
-                        <td className="py-3 px-3.5 text-right font-mono font-semibold text-emerald-600">{formatMoney(o.cashReceived)}</td>
+                        <td className="py-3 px-3.5 text-right font-mono font-semibold text-emerald-600">{formatMoney(o.cashAtBilling ?? o.cashReceived)}</td>
                         <td className="py-3 px-3.5 text-center">
                           <span className="px-2.5 py-1 rounded-lg text-xs font-bold bg-blue-50 text-blue-700 border border-blue-200/60">
                             {o.paymentMethod} • {o.paymentStatus}

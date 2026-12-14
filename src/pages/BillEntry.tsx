@@ -31,6 +31,7 @@ import { InfoTooltip } from '../components/Tooltip';
 import { useLiveRefresh } from '../hooks/useLiveRefresh';
 import { allowsDecimalQty } from '../utils/weightUnits';
 import { QtyInput } from '../components/QtyInput';
+import { localYmd } from '../utils/localDate';
 
 interface BillItemRow {
   productId: string;
@@ -207,7 +208,7 @@ export const BillEntry: React.FC<BillEntryProps> = ({ onViewInvoice, isActive = 
   const [cashReceived, setCashReceived] = useState<string>('');
   const [chequeNumber, setChequeNumber] = useState<string>('');
   const [bankName, setBankName] = useState<string>('');
-  const [chequeDate, setChequeDate] = useState<string>(() => new Date().toISOString().split('T')[0]);
+  const [chequeDate, setChequeDate] = useState<string>(() => localYmd());
   const [notes, setNotes] = useState<string>('');
 
   // Customer Unpaid Bills (for Bill-to-Bill clearance / knock-off)
@@ -876,7 +877,7 @@ export const BillEntry: React.FC<BillEntryProps> = ({ onViewInvoice, isActive = 
       setCashReceived('');
       setChequeNumber('');
       setBankName('');
-      setChequeDate(new Date().toISOString().split('T')[0]);
+      setChequeDate(localYmd());
       setNotes('');
 
       // Refresh list & stocks
@@ -2018,7 +2019,8 @@ export const BillEntry: React.FC<BillEntryProps> = ({ onViewInvoice, isActive = 
                         {formatMoney(order.netTotal)}
                       </td>
                       <td className="py-3.5 px-3.5 text-right font-mono font-semibold text-emerald-600">
-                        {formatMoney(order.cashReceived)}
+                        {/* Paid so far (a cheque bill is paid by its cheque; cashReceived is 0 on those) */}
+                        {formatMoney(Math.max(0, order.netTotal - (order.balanceAmount ?? (order.paymentMethod === 'CHEQUE' ? 0 : Math.max(0, order.netTotal - (order.cashReceived || 0))))))}
                       </td>
                       <td className="py-3 px-3 text-center">
                         {onViewInvoice && (
