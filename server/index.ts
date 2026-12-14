@@ -3044,8 +3044,16 @@ app.get('/api/lorries/:id/current-loading', async (req: Request, res: Response) 
         })
       ]);
 
+      // Show figures rebuilt from the real bills, not the stored running counters
+      const live = await computeLoadingTotals(prisma, activeLoading.id);
+      const { perProduct, ...liveTotals } = live || ({ perProduct: new Map() } as any);
       return res.json({
         ...activeLoading,
+        ...liveTotals,
+        items: activeLoading.items.map(li => {
+          const p = perProduct.get(li.productId);
+          return p ? { ...li, soldQty: roundQty(p.sold), freeQty: roundQty(p.free) } : { ...li, soldQty: 0, freeQty: 0 };
+        }),
         customerReturns,
         routeCollections
       });
@@ -3594,6 +3602,7 @@ app.post('/api/lorries/:id/bills', async (req: Request, res: Response) => {
       }
 
       await roundQtyNoise(tx);
+      if (activeLoading) await syncLoadingTotals(tx, activeLoading.id);
       return {
         ...newOrder,
         previousBillsSettled: settledReceipts,
@@ -3624,6 +3633,8 @@ app.post('/api/lorries/:id/settle', async (req: Request, res: Response) => {
         include: { route: true }
       });
 
+      // Bring sold units / cash / sales up to date from the real bills before reconciling
+      await syncLoadingTotals(tx, loadingId);
       const loading = await tx.lorryLoading.findUniqueOrThrow({
         where: { id: loadingId },
         include: { items: { include: { product: true } } }
@@ -4250,6 +4261,7 @@ app.post('/api/customers/:id/payments', async (req: Request, res: Response) => {
         include: { route: true }
       });
 
+      if (lorryId) await syncLoadingTotals(tx, await loadingForMoment(tx, lorryId, payment.createdAt));
       return { payment, allocations: allocationRecords, customer: updatedCustomer };
     });
 
@@ -4376,6 +4388,10 @@ app.delete('/api/customer-payments/:id', async (req: Request, res: Response) => 
       await tx.customerPayment.delete({
         where: { id }
       });
+      // A voided lorry collection no longer counts as cash on that trip's loading sheet
+      if ((payment as any).lorryId) {
+        await syncLoadingTotals(tx, await loadingForMoment(tx, (payment as any).lorryId, payment.createdAt));
+      }
     });
 
     res.json({
@@ -5398,7 +5414,7 @@ app.put('/api/orders/:id/edit', async (req: Request, res: Response) => {
 
       await tx.orderItem.deleteMany({ where: { orderId: id } });
       await roundQtyNoise(tx);
-      return tx.order.update({
+      const editedOrder = await tx.order.update({
         where: { id },
         data: {
           paperBillNumber: typeof paperBillNumber === 'string' ? (paperBillNumber.trim() || null) : undefined,
@@ -5418,6 +5434,8 @@ app.put('/api/orders/:id/edit', async (req: Request, res: Response) => {
           returns: { include: { product: true } }
         }
       });
+      await syncLoadingTotals(tx, await loadingForMoment(tx, existing.lorryId, existing.createdAt));
+      return editedOrder;
     });
 
     res.json(updated);
@@ -5489,7 +5507,7 @@ app.patch('/api/orders/:id/status', async (req: Request, res: Response) => {
       }
 
       await roundQtyNoise(tx);
-      return await tx.order.update({
+      const statusOrder = await tx.order.update({
         where: { id },
         data: {
           status,
@@ -5497,6 +5515,11 @@ app.patch('/api/orders/:id/status', async (req: Request, res: Response) => {
         },
         include: { customer: true, lorry: true, route: true, items: { include: { product: true } } }
       });
+      // Cancelling a lorry bill takes it off that trip's loading sheet (sold units, sales, cash, credit)
+      if (status === 'CANCELLED' && existing.lorryId) {
+        await syncLoadingTotals(tx, await loadingForMoment(tx, existing.lorryId, existing.createdAt));
+      }
+      return statusOrder;
     });
 
     res.json(updated);
@@ -5524,7 +5547,7 @@ app.get('/api/reports/dashboard-stats', async (req: Request, res: Response) => {
             lte: endDate
           }
         },
-        include: { customer: true, lorry: true, route: true },
+        include: { customer: true, lorry: true, route: true, allocations: { select: { amount: true } } },
         orderBy: { createdAt: 'desc' }
       }),
       prisma.product.findMany({
@@ -5576,7 +5599,9 @@ app.get('/api/reports/dashboard-stats', async (req: Request, res: Response) => {
     const lowStockProducts = (allProducts as any[]).filter((p: any) => p.currentStock <= p.minStockAlert);
     const validOrders = (periodOrders as any[]).filter((o: any) => o.status !== 'CANCELLED');
     const revenueToday = validOrders.reduce((acc: number, order: any) => acc + order.netTotal, 0);
-    const orderCashToday = validOrders.reduce((acc: number, order: any) => acc + (order.cashReceived || 0), 0);
+    // Cash taken on the bill itself. Later collections also raise cashReceived, but those are already
+    // counted in directCashCollections, so using cashReceived here counted them twice.
+    const orderCashToday = roundMoney(validOrders.reduce((acc: number, order: any) => acc + billTimeCash(order), 0));
     const directCashCollections = (customerPaymentsPeriod || [])
       .filter((p: any) => p.paymentMethod === 'CASH' || !p.paymentMethod)
       .reduce((acc: number, p: any) => acc + p.amount, 0);
@@ -5589,26 +5614,6 @@ app.get('/api/reports/dashboard-stats', async (req: Request, res: Response) => {
     const expensesToday = (periodExpenses as any[]).reduce((acc: number, exp: any) => acc + exp.amount, 0);
     const netProfitToday = revenueToday - expensesToday;
     const creditCollectionsToday = (customerPaymentsPeriod || []).reduce((acc: number, p: any) => acc + p.amount, 0);
-
-    // Lorry fleet status breakdown
-    const fleetStatus = (lorries as any[]).map((l: any) => {
-      const activeLoading = l.loadings?.[0];
-      const floatingStockUnits = (l.lorryStocks || []).reduce((a: number, b: any) => a + b.quantity, 0);
-      const lorryExpenses = (periodExpenses as any[]).filter((e: any) => e.lorryId === l.id);
-      const todayExpenses = lorryExpenses.reduce((acc: number, e: any) => acc + e.amount, 0);
-
-      return {
-        id: l.id,
-        vehicleNumber: l.vehicleNumber,
-        driverName: l.driverName,
-        routeName: l.route?.name || 'Unassigned',
-        status: activeLoading ? (activeLoading.status === 'SETTLED' ? 'SETTLED' : 'ACTIVE') : 'READY_TO_LOAD',
-        floatingStockUnits,
-        todaySales: activeLoading?.totalSalesAmount || 0,
-        todayCash: activeLoading?.cashCollected || 0,
-        todayExpenses
-      };
-    });
 
     // Sales Reps live performance breakdown
 
@@ -5654,6 +5659,34 @@ app.get('/api/reports/dashboard-stats', async (req: Request, res: Response) => {
       })
     ]);
 
+    // Lorry fleet status breakdown
+    const fleetStatus = (lorries as any[]).map((l: any) => {
+      const activeLoading = [...(l.loadings || [])].sort((a: any, b: any) => new Date(b.date).getTime() - new Date(a.date).getTime())[0];
+      const floatingStockUnits = (l.lorryStocks || []).reduce((a: number, b: any) => a + b.quantity, 0);
+      const lorryExpenses = (periodExpenses as any[]).filter((e: any) => e.lorryId === l.id);
+      const todayExpenses = lorryExpenses.reduce((acc: number, e: any) => acc + e.amount, 0);
+      // Period sales = this lorry's bills in the period (after discounts) minus returns credited to it.
+      // Same basis as the rep tiles, so the two always agree.
+      const lorryGross = validOrders.filter((o: any) => o.lorryId === l.id)
+        .reduce((acc: number, o: any) => acc + Math.max(0, (o.subtotal || 0) - (o.discountAmount || 0)), 0);
+      const lorryReturns = (periodReturns as any[])
+        .filter((ret: any) => (ret.attributedLorryId || ret.order?.lorryId) === l.id)
+        .reduce((acc: number, ret: any) => acc + (ret.total || 0), 0);
+      const lorryPeriodSales = roundMoney(Math.max(0, lorryGross - lorryReturns));
+
+      return {
+        id: l.id,
+        vehicleNumber: l.vehicleNumber,
+        driverName: l.driverName,
+        routeName: l.route?.name || 'Unassigned',
+        status: activeLoading ? (activeLoading.status === 'SETTLED' ? 'SETTLED' : 'ACTIVE') : 'READY_TO_LOAD',
+        floatingStockUnits,
+        todaySales: lorryPeriodSales,
+        todayCash: activeLoading?.cashCollected || 0,
+        todayExpenses
+      };
+    });
+
     const repLiveStatus = (reps as any[]).map((r: any) => {
       const repOrdersToday = validOrders.filter((o: any) => orderBelongsToRep(o, r));
       const repPaymentsToday = (customerPaymentsPeriod || []).filter((p: any) => p.lorryId === r.lorryId);
@@ -5662,7 +5695,7 @@ app.get('/api/reports/dashboard-stats', async (req: Request, res: Response) => {
         .filter((ret: any) => returnBelongsToRep(ret, r))
         .reduce((acc: number, ret: any) => acc + (ret.total || 0), 0);
       const todaySales = Math.max(0, grossTodaySales - todayReturnsDeducted);
-      const orderCash = repOrdersToday.reduce((acc: number, o: any) => acc + Math.min(o.netTotal, o.cashReceived || 0), 0);
+      const orderCash = repOrdersToday.reduce((acc: number, o: any) => acc + billTimeCash(o), 0);
       const directCash = repPaymentsToday
         .filter((p: any) => p.paymentMethod === 'CASH' || !p.paymentMethod)
         .reduce((acc: number, p: any) => acc + p.amount, 0);
@@ -5749,8 +5782,101 @@ const splitBillAtBilling = (o: { netTotal: number | null; paidAmount: number | n
   return { paid, credit: roundMoney(Math.max(0, net - paid)) };
 };
 
+// ---- Loading sheet figures, rebuilt from the real bills and payments ----
+// The sheet's running counters (sales, cash, credit, units sold) used to be bumped only when a bill
+// or payment was created, so cancelled/edited bills and voided payments left them wrong. These rebuild
+// them from the trip's actual records.
+// Cash paid on a bill when it was made (cheque bills: none). cashReceived alone also grows when the
+// customer pays the bill later, which turned later collections into "cash sales".
+const billTimeCash = (o: any) => (o.paymentMethod === 'CHEQUE' ? 0 : splitBillAtBilling({ ...o, allocations: o.allocations || [] }).paid);
+
+async function computeLoadingTotals(db: any, loadingId: string) {
+  const ld = await db.lorryLoading.findUnique({ where: { id: loadingId }, select: { id: true, lorryId: true, date: true } });
+  if (!ld) return null;
+  const next = await db.lorryLoading.findFirst({
+    where: { lorryId: ld.lorryId, date: { gt: ld.date } }, orderBy: { date: 'asc' }, select: { date: true }
+  });
+  const createdAt = next ? { gte: ld.date, lt: next.date } : { gte: ld.date };
+  const [orders, cashPays] = await Promise.all([
+    db.order.findMany({
+      where: { lorryId: ld.lorryId, status: { not: 'CANCELLED' }, createdAt },
+      select: {
+        netTotal: true, paidAmount: true, cashReceived: true, paymentMethod: true,
+        allocations: { select: { amount: true } },
+        items: { select: { productId: true, quantity: true, freeQuantity: true } }
+      }
+    }),
+    db.customerPayment.findMany({
+      where: { lorryId: ld.lorryId, createdAt, paymentMethod: 'CASH' },
+      select: { amount: true }
+    })
+  ]);
+  let sales = 0, credit = 0, cashOnBills = 0, sold = 0, free = 0;
+  const perProduct = new Map<string, { sold: number; free: number }>();
+  for (const o of orders as any[]) {
+    const split = splitBillAtBilling(o);
+    sales += o.netTotal || 0;
+    credit += split.credit;
+    if (o.paymentMethod !== 'CHEQUE') cashOnBills += split.paid;
+    for (const it of o.items) {
+      sold += it.quantity || 0;
+      free += it.freeQuantity || 0;
+      const p = perProduct.get(it.productId) || { sold: 0, free: 0 };
+      p.sold += it.quantity || 0;
+      p.free += it.freeQuantity || 0;
+      perProduct.set(it.productId, p);
+    }
+  }
+  const cashDues = (cashPays as any[]).reduce((a, p) => a + (p.amount || 0), 0);
+  return {
+    totalSalesAmount: roundMoney(sales),
+    creditGiven: roundMoney(credit),
+    cashCollected: roundMoney(cashOnBills + cashDues),
+    totalSoldItems: roundQty(sold),
+    totalFreeItems: roundQty(free),
+    perProduct
+  };
+}
+
+// Write the rebuilt figures onto an open loading sheet (settled sheets keep the cash handed over).
+async function syncLoadingTotals(db: any, loadingId: string | null | undefined) {
+  if (!loadingId) return;
+  const ld = await db.lorryLoading.findUnique({ where: { id: loadingId }, select: { status: true, items: { select: { id: true, productId: true, soldQty: true, freeQty: true } } } });
+  if (!ld) return;
+  const t = await computeLoadingTotals(db, loadingId);
+  if (!t) return;
+  const settled = ld.status === 'SETTLED';
+  await db.lorryLoading.update({
+    where: { id: loadingId },
+    data: {
+      totalSalesAmount: t.totalSalesAmount,
+      creditGiven: t.creditGiven,
+      totalSoldItems: t.totalSoldItems,
+      totalFreeItems: t.totalFreeItems,
+      ...(settled ? {} : { cashCollected: t.cashCollected })
+    }
+  });
+  if (settled) return;
+  for (const li of ld.items) {
+    const p = t.perProduct.get(li.productId) || { sold: 0, free: 0 };
+    const soldQty = roundQty(p.sold), freeQty = roundQty(p.free);
+    if (Math.abs(soldQty - (li.soldQty || 0)) > QTY_EPS || Math.abs(freeQty - (li.freeQty || 0)) > QTY_EPS) {
+      await db.lorryLoadingItem.update({ where: { id: li.id }, data: { soldQty, freeQty } });
+    }
+  }
+}
+
+// The loading sheet whose trip covers a moment for a lorry (the latest one loaded at or before it).
+async function loadingForMoment(db: any, lorryId: string | null | undefined, at: Date) {
+  if (!lorryId) return null;
+  const ld = await db.lorryLoading.findFirst({
+    where: { lorryId, date: { lte: at } }, orderBy: { date: 'desc' }, select: { id: true }
+  });
+  return ld?.id || null;
+}
+
 async function loadTripMoney(loads: { id: string; lorryId: string; date: Date }[]) {
-  const result = new Map<string, { tripEnd: Date | null; billsCount: number; totalSales: number; paidOnBills: number; creditSales: number; duesCollected: number }>();
+  const result = new Map<string, { tripEnd: Date | null; billsCount: number; totalSales: number; paidOnBills: number; creditSales: number; duesCollected: number; soldItems: number; freeItems: number }>();
   if (loads.length === 0) return result;
   const lorryIds = [...new Set(loads.map(l => l.lorryId))];
   const since = new Date(Math.min(...loads.map(l => new Date(l.date).getTime())));
@@ -5758,7 +5884,7 @@ async function loadTripMoney(loads: { id: string; lorryId: string; date: Date }[
     prisma.lorryLoading.findMany({ where: { lorryId: { in: lorryIds }, date: { gte: since } }, select: { id: true, lorryId: true, date: true }, orderBy: { date: 'asc' } }),
     prisma.order.findMany({
       where: { lorryId: { in: lorryIds }, status: { not: 'CANCELLED' }, createdAt: { gte: since } },
-      select: { id: true, lorryId: true, createdAt: true, netTotal: true, paidAmount: true, cashReceived: true, paymentMethod: true, allocations: { select: { amount: true } } }
+      select: { id: true, lorryId: true, createdAt: true, netTotal: true, paidAmount: true, cashReceived: true, paymentMethod: true, allocations: { select: { amount: true } }, items: { select: { quantity: true, freeQuantity: true } } }
     }),
     prisma.customerPayment.findMany({
       where: { lorryId: { in: lorryIds }, createdAt: { gte: since } },
@@ -5774,9 +5900,10 @@ async function loadTripMoney(loads: { id: string; lorryId: string; date: Date }[
     const inTrip = (d: Date, lorryId: string | null) => lorryId === load.lorryId && new Date(d).getTime() >= start && new Date(d).getTime() < end;
 
     const tripBills = orders.filter(o => inTrip(o.createdAt, o.lorryId));
-    let totalSales = 0, paidOnBills = 0, creditSales = 0;
+    let totalSales = 0, paidOnBills = 0, creditSales = 0, soldItems = 0, freeItems = 0;
     for (const o of tripBills) {
       const split = splitBillAtBilling(o);
+      for (const it of o.items) { soldItems += it.quantity || 0; freeItems += it.freeQuantity || 0; }
       totalSales += o.netTotal || 0;
       paidOnBills += split.paid;
       creditSales += split.credit;
@@ -5793,7 +5920,9 @@ async function loadTripMoney(loads: { id: string; lorryId: string; date: Date }[
       totalSales: roundMoney(totalSales),
       paidOnBills: roundMoney(paidOnBills),
       creditSales: roundMoney(creditSales),
-      duesCollected: roundMoney(duesCollected)
+      duesCollected: roundMoney(duesCollected),
+      soldItems: roundQty(soldItems),
+      freeItems: roundQty(freeItems)
     });
   }
   return result;
@@ -5841,7 +5970,9 @@ app.get('/api/reports/lorry-performance', async (req: Request, res: Response) =>
         totalAllSales: t.totalSales,
         totalCashSales: t.paidOnBills,
         totalCreditSale: t.creditSales,
-        duesCollected: t.duesCollected
+        duesCollected: t.duesCollected,
+        totalSoldItems: t.soldItems,
+        totalFreeItems: t.freeItems
       };
     });
 
@@ -5955,12 +6086,16 @@ app.get('/api/reports/loadings/:id', async (req: Request, res: Response) => {
       prisma.user.findMany({ where: { role: 'REP' }, select: { id: true, fullName: true } })
     ]);
     const repName = new Map(reps.map(r => [r.id, r.fullName]));
+    // Units sold come from this trip's real (not cancelled) bills
+    const live = await computeLoadingTotals(prisma, loading.id);
 
     const items = loading.items
       .map(it => {
+        const p = live?.perProduct.get(it.productId) || { sold: 0, free: 0 };
+        const soldQty = roundQty(p.sold), freeQty = roundQty(p.free);
         const loaded = it.loadedQty + (it.transferredInQty || 0) - (it.transferredOutQty || 0);
         const loadedFree = (it.loadedFreeQty || 0) + (it.transferredInFreeQty || 0) - (it.transferredOutFreeQty || 0);
-        const onLorry = loaded + loadedFree - it.soldQty - (it.freeQty || 0) - (it.returnedQty || 0) - (it.returnedFreeQty || 0);
+        const onLorry = loaded + loadedFree - soldQty - freeQty - (it.returnedQty || 0) - (it.returnedFreeQty || 0);
         return {
           productName: it.product?.name || 'Item',
           sku: it.product?.sku || '',
@@ -5970,10 +6105,10 @@ app.get('/api/reports/loadings/:id', async (req: Request, res: Response) => {
           loadedFreeQty: it.loadedFreeQty || 0,
           transferInQty: (it.transferredInQty || 0) + (it.transferredInFreeQty || 0),
           transferOutQty: (it.transferredOutQty || 0) + (it.transferredOutFreeQty || 0),
-          soldQty: it.soldQty,
-          freeQty: it.freeQty || 0,
+          soldQty,
+          freeQty,
           returnedQty: (it.returnedQty || 0) + (it.returnedFreeQty || 0),
-          discrepancyQty: it.discrepancyQty || 0,
+          discrepancyQty: loading.status === 'SETTLED' ? roundQty(onLorry) : (it.discrepancyQty || 0),
           onLorry: loading.status === 'SETTLED' ? 0 : Math.max(0, onLorry),
           loadedValue: loaded * (it.product?.unitPrice || 0)
         };
@@ -6033,8 +6168,8 @@ app.get('/api/reports/loadings/:id', async (req: Request, res: Response) => {
       tripEnd: next?.date || null,
       quantities: {
         loaded: loading.totalLoadedItems,
-        sold: loading.totalSoldItems,
-        free: loading.totalFreeItems,
+        sold: live ? live.totalSoldItems : loading.totalSoldItems,
+        free: live ? live.totalFreeItems : loading.totalFreeItems,
         returned: loading.totalReturnedItems
       },
       totals,
@@ -6378,7 +6513,8 @@ app.get('/api/reports/rep-performance', async (req: Request, res: Response) => {
         where: orderWhere,
         include: {
           customer: true,
-          lorry: { include: { route: true } }
+          lorry: { include: { route: true } },
+          allocations: { select: { amount: true } }
         },
         orderBy: { createdAt: 'desc' }
       }),
@@ -6442,7 +6578,7 @@ app.get('/api/reports/rep-performance', async (req: Request, res: Response) => {
         .filter((ret: any) => returnBelongsToRep(ret, r))
         .reduce((sum: number, ret: any) => sum + (ret.total || 0), 0);
       const periodSales = Math.max(0, periodGrossSales - periodReturnsDeducted);
-      const periodCash = repOrders.reduce((sum, o) => sum + Math.min(o.netTotal || 0, o.cashReceived || 0), 0);
+      const periodCash = roundMoney(repOrders.reduce((sum, o) => sum + billTimeCash(o), 0));
       const periodCredit = Math.max(0, repOrders.reduce((sum, o) => sum + (o.netTotal || 0), 0) - periodCash);
       const cashRatio = periodSales > 0 ? (periodCash / periodSales) * 100 : 0;
       const ordersCount = repOrders.length;
@@ -6747,7 +6883,9 @@ app.get('/api/reports/route-sales', async (req: Request, res: Response) => {
           cashReceived: true,
           returnAmount: true,
           paymentMethod: true,
-          paymentStatus: true
+          paymentStatus: true,
+          paidAmount: true,
+          allocations: { select: { amount: true } }
         }
       })
     ]);
@@ -6764,11 +6902,11 @@ app.get('/api/reports/route-sales', async (req: Request, res: Response) => {
       );
 
       const totalSales = routeOrders.reduce((acc, o) => acc + (o.netTotal || 0), 0);
-      const totalCash = routeOrders.reduce((acc, o) => acc + (o.cashReceived || 0), 0);
-      const totalCredit = routeOrders.reduce((acc, o) => acc + Math.max(0, (o.netTotal || 0) - (o.cashReceived || 0)), 0);
+      const totalCash = roundMoney(routeOrders.reduce((acc, o) => acc + billTimeCash(o), 0));
+      const totalCredit = roundMoney(routeOrders.reduce((acc, o) => acc + Math.max(0, (o.netTotal || 0) - billTimeCash(o)), 0));
       const totalBills = routeOrders.length;
-      const cashBillsCount = routeOrders.filter(o => (o.cashReceived || 0) >= (o.netTotal || 0)).length;
-      const creditBillsCount = routeOrders.filter(o => (o.cashReceived || 0) < (o.netTotal || 0)).length;
+      const cashBillsCount = routeOrders.filter(o => billTimeCash(o) >= (o.netTotal || 0) - 0.009).length;
+      const creditBillsCount = totalBills - cashBillsCount;
 
       // Returns / damages collected in the period (value deducted from bills)
       const totalReturns = routeOrders.reduce((acc, o) => acc + (o.returnAmount || 0), 0);
@@ -6986,7 +7124,8 @@ app.get('/api/reports/sales-summary', async (req: Request, res: Response) => {
         lorry: true,
         route: true,
         items: { include: { product: true } },
-        returns: { include: { product: true } }
+        returns: { include: { product: true } },
+        allocations: { select: { amount: true } }
       },
       orderBy: { createdAt: 'desc' }
     });
@@ -6995,7 +7134,7 @@ app.get('/api/reports/sales-summary', async (req: Request, res: Response) => {
     const totalGross = validOrders.reduce((acc, o) => acc + o.subtotal, 0);
     const totalDiscounts = validOrders.reduce((acc, o) => acc + o.discountAmount, 0);
     const totalNet = validOrders.reduce((acc, o) => acc + o.netTotal, 0);
-    const totalCash = validOrders.reduce((acc, o) => acc + o.cashReceived, 0);
+    const totalCash = roundMoney(validOrders.reduce((acc, o) => acc + billTimeCash(o), 0));
 
     res.json({
       from: startDate.toISOString(),
@@ -7300,7 +7439,8 @@ app.get('/api/reports/profit-and-loss', async (req: Request, res: Response) => {
           lorry: {
             include: { route: true }
           },
-          route: true
+          route: true,
+          allocations: { select: { amount: true } }
         },
         orderBy: { createdAt: 'desc' }
       }),
@@ -7404,7 +7544,7 @@ app.get('/api/reports/profit-and-loss', async (req: Request, res: Response) => {
       grossRevenue += order.subtotal;
       discounts += order.discountAmount;
       netRevenue += order.netTotal;
-      cashCollected += order.cashReceived;
+      cashCollected += billTimeCash(order);
 
       const channelKey = order.lorryId || COUNTER_CHANNEL_ID;
       const channel = channelMap.get(channelKey);
