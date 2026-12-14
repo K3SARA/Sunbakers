@@ -191,7 +191,7 @@ export const Reports: React.FC<ReportsProps> = ({ isActive, onViewInvoice, onEdi
         const data = await ReportService.getSalesSummary(dateRange.from, dateRange.to);
         setSalesData(data);
       } else if (activeTab === 'STOCK') {
-        const movements = await ReportService.getStockMovements(undefined, 100, dateRange.from, dateRange.to);
+        const movements = await ReportService.getStockMovements(undefined, 5000, dateRange.from, dateRange.to);
         setStockMovements(movements);
       } else if (activeTab === 'BALANCES') {
         const balances = await ReportService.getCustomerBalances();
@@ -272,9 +272,9 @@ export const Reports: React.FC<ReportsProps> = ({ isActive, onViewInvoice, onEdi
         csvContent += `"${c.code}","${c.name}","${c.phone}","${c.pricingTier}",${c.creditLimit},${c.outstandingBalance}\n`;
       });
     } else if (activeTab === 'REPS' && repReport) {
-      csvContent += 'Rep Name,Phone,Username,Status,Lorry,Route,Daily Target,Period Sales,Daily Target %,Month Sales,Monthly Target,Monthly Target %,Cash Sales,Credit Sales,Cash Ratio %,Bills Count\n';
+      csvContent += 'Rep Name,Phone,Username,Status,Lorry,Route,Period Target,Period Sales,Target %,Month Sales,Monthly Target,Monthly Target %,Cash Sales,Credit Sales,Cash Ratio %,Bills Count\n';
       repReport.repSummaries.forEach((r) => {
-        csvContent += `"${r.fullName}","${r.phone || ''}","${r.username || ''}","${r.status}","${r.vehicleNumber || ''}","${r.routeName || ''}",${r.dailyTarget},${r.periodSales},${r.dailyAchievementPercentage},${r.monthToDateSales},${r.monthlyTarget},${r.monthlyAchievementPercentage},${r.periodCash},${r.periodCredit},${Math.round(r.cashRatio)},${r.ordersCount}\n`;
+        csvContent += `"${r.fullName}","${r.phone || ''}","${r.username || ''}","${r.status}","${r.vehicleNumber || ''}","${r.routeName || ''}",${r.periodTarget ?? r.dailyTarget},${r.periodSales},${r.dailyAchievementPercentage},${r.monthToDateSales},${r.monthlyTarget},${r.monthlyAchievementPercentage},${r.periodCash},${r.periodCredit},${Math.round(r.cashRatio)},${r.ordersCount}\n`;
       });
       csvContent += '\nOrder Number,Paper Bill,Date,Rep,Customer,Route,Lorry,Net Total,Cash Received,Payment Method,Payment Status\n';
       repReport.repOrders.forEach((o) => {
@@ -429,7 +429,7 @@ export const Reports: React.FC<ReportsProps> = ({ isActive, onViewInvoice, onEdi
         orientation: 'landscape',
         summary: [
           { label: 'Total Sales', value: m(sum('totalSales')) },
-          { label: 'Cash Collected', value: m(sum('totalCash')) },
+          { label: 'Paid on Bill (cash/cheque)', value: m(sum('totalCash')) },
           { label: 'Credit Given', value: m(sum('totalCredit')) },
           { label: 'Returns', value: m(sum('totalReturns')) },
           { label: 'Outstanding (current)', value: m(sum('totalOutstanding')) }
@@ -569,12 +569,12 @@ export const Reports: React.FC<ReportsProps> = ({ isActive, onViewInvoice, onEdi
             columns: [
               { label: 'Rep' }, { label: 'Lorry' }, { label: 'Route' }, { label: 'Bills', align: 'right' },
               { label: 'Period Sales', align: 'right' }, { label: 'Cash', align: 'right' }, { label: 'Credit', align: 'right' },
-              { label: 'Daily Target', align: 'right' }, { label: 'Daily %', align: 'right' },
+              { label: 'Target', align: 'right' }, { label: 'Target %', align: 'right' },
               { label: 'Month Sales', align: 'right' }, { label: 'Monthly Target', align: 'right' }, { label: 'Monthly %', align: 'right' }
             ],
             rows: repReport.repSummaries.map((r) => [
               r.fullName, r.vehicleNumber || '', r.routeName || '', r.ordersCount, m(r.periodSales), m(r.periodCash),
-              m(r.periodCredit), m(r.dailyTarget), fmtPct(r.dailyAchievementPercentage), m(r.monthToDateSales),
+              m(r.periodCredit), m(r.periodTarget ?? r.dailyTarget), fmtPct(r.dailyAchievementPercentage), m(r.monthToDateSales),
               m(r.monthlyTarget), fmtPct(r.monthlyAchievementPercentage)
             ])
           },
@@ -1362,6 +1362,11 @@ export const Reports: React.FC<ReportsProps> = ({ isActive, onViewInvoice, onEdi
                                 {item.vehicleNumber}
                               </span>
                               <span className="text-[10px] text-slate-500">{item.driverName}</span>
+                              {item.collectedVehicleNumber && item.collectedVehicleNumber !== item.vehicleNumber && (
+                                <span className="block text-[10px] text-amber-600" title="Sold by the vehicle above, taken back by this one">
+                                  Collected by {item.collectedVehicleNumber}
+                                </span>
+                              )}
                             </td>
                             <td className="p-3 whitespace-nowrap font-mono">
                               <span className="font-semibold text-blue-600 block">
@@ -1600,13 +1605,13 @@ export const Reports: React.FC<ReportsProps> = ({ isActive, onViewInvoice, onEdi
                         {/* Daily Target Progress */}
                         <div className="space-y-1.5 pt-1">
                           <div className="flex justify-between items-baseline text-xs">
-                            <span className="text-slate-500 font-medium">Daily Target</span>
+                            <span className="text-slate-500 font-medium">{(r.periodDays ?? 1) > 1 ? `Target (${r.periodDays} days)` : 'Daily Target'}</span>
                             <div className="text-right">
                               <span className="font-mono font-bold text-slate-800 text-xs">
                                 {r.dailyAchievementPercentage}%
                               </span>
                               <span className="text-[10px] text-slate-400 ml-1.5">
-                                ({formatMoney(r.dailyTarget)})
+                                ({formatMoney(r.periodTarget ?? r.dailyTarget)})
                               </span>
                             </div>
                           </div>

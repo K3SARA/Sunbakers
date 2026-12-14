@@ -300,10 +300,10 @@ export const Dashboard: React.FC<DashboardProps> = ({
                   <div className="space-y-1.5">
                     <div className="flex justify-between items-baseline text-xs">
                       <span className="text-slate-500 font-medium">
-                        Today: <strong className="text-slate-900 font-mono">{formatMoney(rep.todaySales)}</strong>
+                        {datePreset === 'today' ? 'Today' : 'Period'}: <strong className="text-slate-900 font-mono">{formatMoney(rep.todaySales)}</strong>
                       </span>
                       <span className="text-[11px] text-slate-400">
-                        Target: {formatMoney(rep.dailyTarget)}
+                        Target: {formatMoney(rep.periodTarget ?? rep.dailyTarget)}
                       </span>
                     </div>
                     <div className="w-full bg-slate-100 rounded-full h-2 overflow-hidden">
@@ -317,7 +317,7 @@ export const Dashboard: React.FC<DashboardProps> = ({
                   {/* Metric Chips */}
                   <div className="p-2.5 bg-slate-50 rounded-xl grid grid-cols-2 gap-2 text-xs">
                     <div>
-                      <span className="text-[10px] font-bold text-slate-400 uppercase tracking-wider block">Today Bills</span>
+                      <span className="text-[10px] font-bold text-slate-400 uppercase tracking-wider block">{datePreset === 'today' ? 'Today Bills' : 'Period Bills'}</span>
                       <span className="font-mono font-bold text-slate-800">{rep.todayBillsCount} bills</span>
                     </div>
                     <div>

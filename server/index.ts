@@ -5,6 +5,17 @@ import * as path from 'path';
 import * as fs from 'fs';
 import { prisma } from './prisma';
 
+// The business runs on Sri Lanka time. Hosted servers (Railway) run on UTC, which put "today",
+// "this month" and day-by-day report rows 5h30m out. Pin the clock unless TZ is set explicitly.
+if (!process.env.TZ) process.env.TZ = 'Asia/Colombo';
+
+// YYYY-MM-DD of a moment in local (business) time. toISOString() gives the UTC date, which is the
+// previous day between midnight and 05:30 and clashed with daily counters (e.g. receipt numbers).
+const localYmd = (d: Date) => {
+  const x = new Date(d);
+  return `${x.getFullYear()}-${String(x.getMonth() + 1).padStart(2, '0')}-${String(x.getDate()).padStart(2, '0')}`;
+};
+
 // Clamp a product's default discount % into 0-100
 function clampDiscountPercent(value: unknown): number {
   const n = parseFloat(String(value ?? 0));
@@ -2290,7 +2301,7 @@ app.post('/api/purchase-orders', async (req: Request, res: Response) => {
       const actualPaymentStatus = paymentStatus || (actualPaid >= totalAmount ? 'PAID' : actualPaid > 0 ? 'PARTIAL' : 'UNPAID');
 
       // Auto-generate PO / GRN number
-      const dateStr = new Date().toISOString().slice(0, 10).replace(/-/g, '');
+      const dateStr = localYmd(new Date()).replace(/-/g, '');
       const countToday = await tx.purchaseOrder.count({
         where: {
           createdAt: {
@@ -2571,7 +2582,7 @@ app.post('/api/lorries/:id/load', async (req: Request, res: Response) => {
       });
 
       // Generate Loading Number (e.g. LOAD-20261030-001)
-      const todayStr = new Date().toISOString().slice(0, 10).replace(/-/g, '');
+      const todayStr = localYmd(new Date()).replace(/-/g, '');
       const countToday = await tx.lorryLoading.count({
         where: {
           createdAt: {
@@ -2780,7 +2791,7 @@ app.post('/api/lorries/transfers', async (req: Request, res: Response) => {
       }
 
       // Generate Transfer Voucher Number (e.g. TRF-20261119-001)
-      const todayStr = new Date().toISOString().slice(0, 10).replace(/-/g, '');
+      const todayStr = localYmd(new Date()).replace(/-/g, '');
       const countToday = await tx.lorryTransfer.count({
         where: {
           createdAt: {
@@ -3389,7 +3400,7 @@ app.post('/api/lorries/:id/bills', async (req: Request, res: Response) => {
       const balanceAmount = Math.max(0, netTotal - paidAmount);
 
       // Order number
-      const todayStr = new Date().toISOString().slice(0, 10).replace(/-/g, '');
+      const todayStr = localYmd(new Date()).replace(/-/g, '');
       let orderNumber = trimmedClientOrderNumber;
       if (!orderNumber) {
         const countToday = await tx.order.count({
@@ -4108,7 +4119,7 @@ app.post('/api/customers/:id/payments', async (req: Request, res: Response) => {
 
     // Generate unique receipt number: RCPT-YYYYMMDD-XXXX
     const today = new Date();
-    const dateStr = today.toISOString().slice(0, 10).replace(/-/g, '');
+    const dateStr = localYmd(today).replace(/-/g, '');
     const startOfToday = new Date(today);
     startOfToday.setHours(0, 0, 0, 0);
     const endOfToday = new Date(today);
@@ -5033,7 +5044,7 @@ app.post('/api/orders', async (req: Request, res: Response) => {
       const calculatedPaymentStatus = paymentStatus || (paidAmount >= netTotal ? 'PAID' : (paidAmount > 0 ? 'PARTIAL' : 'UNPAID'));
       const balanceAmount = Math.max(0, netTotal - paidAmount);
 
-      const todayStr = new Date().toISOString().slice(0, 10).replace(/-/g, '');
+      const todayStr = localYmd(new Date()).replace(/-/g, '');
       let orderNumber = trimmedClientOrderNumber;
       if (!orderNumber) {
         const countToday = await tx.order.count({
@@ -5538,6 +5549,7 @@ app.get('/api/reports/dashboard-stats', async (req: Request, res: Response) => {
     const { from, to } = req.query;
     const startDate = from ? new Date(from as string) : new Date(new Date().setHours(0, 0, 0, 0));
     const endDate = to ? new Date(to as string) : new Date(new Date().setHours(23, 59, 59, 999));
+    const periodDayCount = rangeDays(startDate, endDate);
 
     const [periodOrders, allProducts, customerBalances, lorries, periodExpenses, customerPaymentsPeriod, reps] = await Promise.all([
       prisma.order.findMany({
@@ -5717,7 +5729,9 @@ app.get('/api/reports/dashboard-stats', async (req: Request, res: Response) => {
 
       const dailyTarget = r.dailyTarget || 20000;
       const monthlyTarget = r.monthlyTarget || 500000;
-      const dailyAchievementPercentage = dailyTarget > 0 ? Math.round((todaySales / dailyTarget) * 100) : 0;
+      // A week or month range is measured against the daily target x days, not one day's target
+      const periodTarget = dailyTarget * periodDayCount;
+      const dailyAchievementPercentage = periodTarget > 0 ? Math.round((todaySales / periodTarget) * 100) : 0;
       const monthlyAchievementPercentage = monthlyTarget > 0 ? Math.round((monthToDateSales / monthlyTarget) * 100) : 0;
 
       return {
@@ -5735,6 +5749,8 @@ app.get('/api/reports/dashboard-stats', async (req: Request, res: Response) => {
         todayCheque,
         todayBillsCount,
         dailyTarget,
+        periodTarget,
+        periodDays: periodDayCount,
         dailyAchievementPercentage,
         monthlyTarget,
         monthToDateSales,
@@ -5789,6 +5805,17 @@ const splitBillAtBilling = (o: { netTotal: number | null; paidAmount: number | n
 // Cash paid on a bill when it was made (cheque bills: none). cashReceived alone also grows when the
 // customer pays the bill later, which turned later collections into "cash sales".
 const billTimeCash = (o: any) => (o.paymentMethod === 'CHEQUE' ? 0 : splitBillAtBilling({ ...o, allocations: o.allocations || [] }).paid);
+
+// Bill value settled on the bill itself (cash or cheque) vs left on credit, as at billing time.
+const billTimePaid = (o: any) => splitBillAtBilling({ ...o, allocations: o.allocations || [] }).paid;
+const billTimeCredit = (o: any) => splitBillAtBilling({ ...o, allocations: o.allocations || [] }).credit;
+
+// Number of calendar days a from/to range covers (a daily target is multiplied by this).
+const rangeDays = (from: unknown, to: unknown) => {
+  if (!from || !to) return 1;
+  const ms = new Date(String(to)).getTime() - new Date(String(from)).getTime();
+  return Number.isFinite(ms) && ms > 0 ? Math.max(1, Math.round(ms / 86400000)) : 1;
+};
 
 async function computeLoadingTotals(db: any, loadingId: string) {
   const ld = await db.lorryLoading.findUnique({ where: { id: loadingId }, select: { id: true, lorryId: true, date: true } });
@@ -6317,28 +6344,18 @@ app.get('/api/reports/vehicle-returns', async (req: Request, res: Response) => {
       if (to) dateFilter.lte = new Date(to as string);
     }
 
-    const orderWhere: any = {
-      status: { not: 'CANCELLED' }
-    };
-    if (from || to) {
-      orderWhere.createdAt = dateFilter;
-    }
-    if (lorryId && typeof lorryId === 'string' && lorryId !== 'ALL') {
-      if (lorryId === 'COUNTER') {
-        orderWhere.lorryId = null;
-      } else {
-        orderWhere.lorryId = lorryId;
-      }
-    }
-
-    const [lorries, returnRecords, loadings] = await Promise.all([
+    // Returns are filtered by the day they were taken back (not the bill date) and charged to the lorry
+    // that sold the goods (attribution), the same rule the rep and dashboard figures use. The lorry
+    // that physically collected the return is kept as collectedVehicleNumber.
+    const [lorries, allReturnRecords, loadings] = await Promise.all([
       prisma.lorry.findMany({
         include: { route: true },
         orderBy: { vehicleNumber: 'asc' }
       }),
       prisma.orderReturn.findMany({
         where: {
-          order: orderWhere
+          ...(from || to ? { createdAt: dateFilter } : {}),
+          order: { status: { not: 'CANCELLED' } }
         },
         include: {
           product: true,
@@ -6362,8 +6379,23 @@ app.get('/api/reports/vehicle-returns', async (req: Request, res: Response) => {
       })
     ]);
 
+    const lorryById = new Map(lorries.map(l => [l.id, l]));
+    // Rows written before attribution existed have no source and no attributed lorry/rep: fall back to
+    // the collecting lorry. Otherwise attributedLorryId is the seller (null = warehouse counter sale).
+    const sellerLorryOf = (r: any): string | null =>
+      r.attributedLorryId || ((r.sourceOrderId || r.attributedRepId) ? null : (r.order.lorryId || null));
+    const wantLorry = lorryId && typeof lorryId === 'string' && lorryId !== 'ALL' ? lorryId : null;
+    const returnRecords = allReturnRecords.filter(r => {
+      if (!wantLorry) return true;
+      const seller = sellerLorryOf(r);
+      return wantLorry === 'COUNTER' ? seller === null : seller === wantLorry;
+    });
+
     // Map return records into flat details
-    const returnDetails = returnRecords.map(r => ({
+    const returnDetails = returnRecords.map(r => {
+      const sellerId = sellerLorryOf(r);
+      const seller = sellerId ? lorryById.get(sellerId) : undefined;
+      return {
       id: r.id,
       orderId: r.orderId,
       orderNumber: r.order.orderNumber,
@@ -6372,11 +6404,12 @@ app.get('/api/reports/vehicle-returns', async (req: Request, res: Response) => {
       customerId: r.order.customerId,
       customerName: r.order.customer?.name || 'Customer',
       customerCode: r.order.customer?.code || '',
-      lorryId: r.order.lorryId,
-      vehicleNumber: r.order.lorry?.vehicleNumber || (r.order.lorryId ? 'Unknown Lorry' : 'Warehouse Counter'),
-      driverName: r.order.lorry?.driverName || (r.order.lorryId ? 'Driver' : 'Counter Sale'),
-      routeName: r.order.route?.name || r.order.lorry?.route?.name || (r.order.lorryId ? 'Route' : 'Direct Counter'),
-      routeCode: r.order.route?.code || r.order.lorry?.route?.code || '',
+      lorryId: sellerId,
+      vehicleNumber: seller?.vehicleNumber || (sellerId ? 'Unknown Lorry' : 'Warehouse Counter'),
+      driverName: seller?.driverName || (sellerId ? 'Driver' : 'Counter Sale'),
+      routeName: r.order.route?.name || seller?.route?.name || (sellerId ? 'Route' : 'Direct Counter'),
+      routeCode: r.order.route?.code || seller?.route?.code || '',
+      collectedVehicleNumber: r.order.lorry?.vehicleNumber || 'Warehouse Counter',
       productId: r.productId,
       productName: r.product?.name || 'Product',
       sku: r.product?.sku || '',
@@ -6386,7 +6419,8 @@ app.get('/api/reports/vehicle-returns', async (req: Request, res: Response) => {
       total: r.total,
       returnType: (r.returnType === 'RESALE' ? 'RESALE' : 'DAMAGE') as 'DAMAGE' | 'RESALE',
       reason: r.reason
-    }));
+      };
+    });
 
     // Build vehicle-wise summaries
     const vehicleSummaries: any[] = lorries.map(l => {
@@ -6500,6 +6534,7 @@ app.get('/api/reports/rep-performance', async (req: Request, res: Response) => {
     }
 
     const startOfMonth = new Date(new Date().getFullYear(), new Date().getMonth(), 1);
+    const periodDayCount = rangeDays(from, to);
 
     const [reps, ordersInPeriod, mtdOrders, customersInPeriod, periodReturns, mtdReturns] = await Promise.all([
       prisma.user.findMany({
@@ -6578,8 +6613,9 @@ app.get('/api/reports/rep-performance', async (req: Request, res: Response) => {
         .filter((ret: any) => returnBelongsToRep(ret, r))
         .reduce((sum: number, ret: any) => sum + (ret.total || 0), 0);
       const periodSales = Math.max(0, periodGrossSales - periodReturnsDeducted);
-      const periodCash = roundMoney(repOrders.reduce((sum, o) => sum + billTimeCash(o), 0));
-      const periodCredit = Math.max(0, repOrders.reduce((sum, o) => sum + (o.netTotal || 0), 0) - periodCash);
+      // Paid on the bill (cash or cheque) vs left on credit, as at billing; later collections don't move it
+      const periodCash = roundMoney(repOrders.reduce((sum, o) => sum + billTimePaid(o), 0));
+      const periodCredit = roundMoney(repOrders.reduce((sum, o) => sum + billTimeCredit(o), 0));
       const cashRatio = periodSales > 0 ? (periodCash / periodSales) * 100 : 0;
       const ordersCount = repOrders.length;
 
@@ -6587,7 +6623,8 @@ app.get('/api/reports/rep-performance', async (req: Request, res: Response) => {
       const monthlyTarget = r.monthlyTarget || 500000;
       const targetNewClients = r.targetNewClients || 5;
 
-      const dailyAchievementPercentage = dailyTarget > 0 ? Math.round((periodSales / dailyTarget) * 100) : 0;
+      const periodTarget = dailyTarget * periodDayCount;
+      const dailyAchievementPercentage = periodTarget > 0 ? Math.round((periodSales / periodTarget) * 100) : 0;
 
       const repMtdOrders = mtdOrders.filter(o => orderBelongsToRep(o, r));
       const grossMtdSales = repMtdOrders.reduce((sum, o) => sum + Math.max(0, (o.subtotal || 0) - (o.discountAmount || 0)), 0);
@@ -6618,6 +6655,8 @@ app.get('/api/reports/rep-performance', async (req: Request, res: Response) => {
         routeName: r.lorry?.route?.name || null,
         routeCode: r.lorry?.route?.code || null,
         dailyTarget,
+        periodTarget,
+        periodDays: periodDayCount,
         monthlyTarget,
         targetNewClients,
         periodSales,
@@ -6667,7 +6706,7 @@ app.get('/api/reports/rep-performance', async (req: Request, res: Response) => {
     const totalRepCash = repSummaries.reduce((sum, r) => sum + r.periodCash, 0);
     const totalRepCredit = repSummaries.reduce((sum, r) => sum + r.periodCredit, 0);
     const totalRepBills = repSummaries.reduce((sum, r) => sum + r.ordersCount, 0);
-    const totalDailyTarget = repSummaries.reduce((sum, r) => sum + r.dailyTarget, 0);
+    const totalDailyTarget = repSummaries.reduce((sum, r) => sum + r.periodTarget, 0);
     const totalMonthlyTarget = repSummaries.reduce((sum, r) => sum + r.monthlyTarget, 0);
     const avgDailyAchievement =
       totalDailyTarget > 0 ? Math.round((totalRepSales / totalDailyTarget) * 100) : 0;
@@ -6864,11 +6903,7 @@ app.get('/api/reports/route-sales', async (req: Request, res: Response) => {
       prisma.route.findMany({
         include: {
           lorries: true,
-          customers: true,
-          orders: {
-            where: orderWhere,
-            include: { items: true }
-          }
+          customers: true
         },
         orderBy: { code: 'asc' }
       }),
@@ -6890,23 +6925,32 @@ app.get('/api/reports/route-sales', async (req: Request, res: Response) => {
       })
     ]);
 
+    // A bill used to be counted on every route it touched (its own route, its lorry's route and its
+    // customer's route), so one bill could appear on two routes. Pick one: the bill's route, else the
+    // customer's route, else the lorry's route.
+    const customerRoute = new Map<string, string>();
+    const lorryRoute = new Map<string, string>();
+    for (const r of routes) {
+      r.customers.forEach(c => customerRoute.set(c.id, r.id));
+      r.lorries.forEach(l => lorryRoute.set(l.id, r.id));
+    }
+    const routeOfOrder = new Map<string, string | undefined>(allOrders.map(o => [
+      o.id,
+      o.routeId || (o.customerId ? customerRoute.get(o.customerId) : undefined) || (o.lorryId ? lorryRoute.get(o.lorryId) : undefined)
+    ]));
+
     const routeSummaries = routes.map(r => {
-      const lorryIds = new Set(r.lorries.map(l => l.id));
-      const customerIds = new Set(r.customers.map(c => c.id));
 
-      // Match orders for this route: directly by routeId, or by assigned lorry or assigned customer
-      const routeOrders = allOrders.filter(o =>
-        o.routeId === r.id ||
-        (o.lorryId && lorryIds.has(o.lorryId)) ||
-        (o.customerId && customerIds.has(o.customerId))
-      );
+      // Each bill belongs to exactly one route (see routeOfOrder), so route totals add up to real sales
+      const routeOrders = allOrders.filter(o => routeOfOrder.get(o.id) === r.id);
 
-      const totalSales = routeOrders.reduce((acc, o) => acc + (o.netTotal || 0), 0);
-      const totalCash = roundMoney(routeOrders.reduce((acc, o) => acc + billTimeCash(o), 0));
-      const totalCredit = roundMoney(routeOrders.reduce((acc, o) => acc + Math.max(0, (o.netTotal || 0) - billTimeCash(o)), 0));
+      const totalSales = roundMoney(routeOrders.reduce((acc, o) => acc + (o.netTotal || 0), 0));
+      // Paid on the bill (cash or cheque) vs left on credit, as at billing
+      const totalCash = roundMoney(routeOrders.reduce((acc, o) => acc + billTimePaid(o), 0));
+      const totalCredit = roundMoney(routeOrders.reduce((acc, o) => acc + billTimeCredit(o), 0));
       const totalBills = routeOrders.length;
-      const cashBillsCount = routeOrders.filter(o => billTimeCash(o) >= (o.netTotal || 0) - 0.009).length;
-      const creditBillsCount = totalBills - cashBillsCount;
+      const creditBillsCount = routeOrders.filter(o => billTimeCredit(o) > 0.009).length;
+      const cashBillsCount = totalBills - creditBillsCount;
 
       // Returns / damages collected in the period (value deducted from bills)
       const totalReturns = routeOrders.reduce((acc, o) => acc + (o.returnAmount || 0), 0);
@@ -7135,6 +7179,8 @@ app.get('/api/reports/sales-summary', async (req: Request, res: Response) => {
     const totalDiscounts = validOrders.reduce((acc, o) => acc + o.discountAmount, 0);
     const totalNet = validOrders.reduce((acc, o) => acc + o.netTotal, 0);
     const totalCash = roundMoney(validOrders.reduce((acc, o) => acc + billTimeCash(o), 0));
+    const totalCheque = roundMoney(validOrders.filter(o => o.paymentMethod === 'CHEQUE').reduce((acc, o) => acc + (o.netTotal || 0), 0));
+    const totalCredit = roundMoney(validOrders.reduce((acc, o) => acc + billTimeCredit(o), 0));
 
     res.json({
       from: startDate.toISOString(),
@@ -7144,7 +7190,8 @@ app.get('/api/reports/sales-summary', async (req: Request, res: Response) => {
       totalDiscounts,
       totalNet,
       totalCash,
-      totalCredit: totalNet - totalCash,
+      totalCheque,
+      totalCredit,
       orders
     });
   } catch (error: any) {
@@ -7440,7 +7487,8 @@ app.get('/api/reports/profit-and-loss', async (req: Request, res: Response) => {
             include: { route: true }
           },
           route: true,
-          allocations: { select: { amount: true } }
+          allocations: { select: { amount: true } },
+          returns: { select: { productId: true, quantity: true, returnType: true, product: { select: { costPrice: true } } } }
         },
         orderBy: { createdAt: 'desc' }
       }),
@@ -7466,6 +7514,8 @@ app.get('/api/reports/profit-and-loss', async (req: Request, res: Response) => {
     let totalUnitsSold = 0;
     let totalFreeUnits = 0;
     let cashCollected = 0;
+    let returnsDeducted = 0;
+    let resaleReturnsCost = 0;
 
     // Track product-level breakdown
     const productStatsMap = new Map<string, {
@@ -7545,6 +7595,7 @@ app.get('/api/reports/profit-and-loss', async (req: Request, res: Response) => {
       discounts += order.discountAmount;
       netRevenue += order.netTotal;
       cashCollected += billTimeCash(order);
+      returnsDeducted += order.returnAmount || 0;
 
       const channelKey = order.lorryId || COUNTER_CHANNEL_ID;
       const channel = channelMap.get(channelKey);
@@ -7553,7 +7604,7 @@ app.get('/api/reports/profit-and-loss', async (req: Request, res: Response) => {
         channel.netRevenue += order.netTotal;
       }
 
-      const dateKey = order.createdAt.toISOString().slice(0, 10);
+      const dateKey = localYmd(order.createdAt);
       let dayStat = dailyMap.get(dateKey);
       if (!dayStat) {
         dayStat = { date: dateKey, revenue: 0, cost: 0, profit: 0, margin: 0 };
@@ -7613,9 +7664,30 @@ app.get('/api/reports/profit-and-loss', async (req: Request, res: Response) => {
         prodStat.freeCost += itemFreeCost;
         prodStat.totalCost += (itemCogs + itemFreeCost);
       }
-    }
 
-    const totalCostOfSales = cogs + freeIssueCost;
+      // Good-condition (resale) returns go back into stock, so their cost comes off the cost of sales.
+      // Damaged returns stay a loss: the revenue is reduced and the goods are not recovered.
+      for (const ret of (order as any).returns || []) {
+        if (ret.returnType !== 'RESALE') continue;
+        const recovered = (ret.quantity || 0) * (ret.product?.costPrice || 0);
+        if (recovered <= 0) continue;
+        resaleReturnsCost += recovered;
+        if (channel) {
+          channel.cogs -= recovered;
+          channel.totalCost -= recovered;
+        }
+        dayStat.cost -= recovered;
+        const ps = productStatsMap.get(ret.productId);
+        if (ps) {
+          ps.cogs -= recovered;
+          ps.totalCost -= recovered;
+        }
+      }
+    }
+    resaleReturnsCost = roundMoney(resaleReturnsCost);
+    returnsDeducted = roundMoney(returnsDeducted);
+
+    const totalCostOfSales = cogs + freeIssueCost - resaleReturnsCost;
     const grossProfit = netRevenue - totalCostOfSales;
     const grossProfitMargin = netRevenue > 0 ? (grossProfit / netRevenue) * 100 : 0;
     const markupPercentage = totalCostOfSales > 0 ? (grossProfit / totalCostOfSales) * 100 : 0;
@@ -7654,7 +7726,7 @@ app.get('/api/reports/profit-and-loss', async (req: Request, res: Response) => {
       }
 
       // Add expense to daily breakdown
-      const dateKey = exp.date.toISOString().slice(0, 10);
+      const dateKey = localYmd(exp.date);
       let dayStat = dailyMap.get(dateKey);
       if (!dayStat) {
         dayStat = { date: dateKey, revenue: 0, cost: 0, profit: 0, margin: 0 };
@@ -7695,9 +7767,11 @@ app.get('/api/reports/profit-and-loss', async (req: Request, res: Response) => {
       summary: {
         grossRevenue,
         discounts,
+        returnsDeducted,
         netRevenue,
         cogs,
         freeIssueCost,
+        resaleReturnsCost,
         totalCostOfSales,
         grossProfit,
         grossProfitMargin,
@@ -7907,7 +7981,7 @@ app.post('/api/expenses', async (req: Request, res: Response) => {
     }
 
     const expenseDate = date ? new Date(date) : new Date();
-    const todayStr = expenseDate.toISOString().slice(0, 10).replace(/-/g, '');
+    const todayStr = localYmd(expenseDate).replace(/-/g, '');
     const countToday = await prisma.expense.count({
       where: {
         date: {
@@ -8274,7 +8348,7 @@ app.post('/api/manufacturing/production-runs', async (req: Request, res: Respons
 
     // Generate batch number BATCH-YYYYMMDD-XXXX
     const today = new Date();
-    const dateStr = today.toISOString().slice(0, 10).replace(/-/g, '');
+    const dateStr = localYmd(today).replace(/-/g, '');
     const countToday = await prisma.productionRun.count({
       where: {
         createdAt: {
@@ -8960,7 +9034,7 @@ app.post('/api/hr/advances', async (req: Request, res: Response) => {
 
     const employee = await prisma.employee.findUniqueOrThrow({ where: { id: employeeId } });
 
-    const todayStr = new Date().toISOString().slice(0, 10).replace(/-/g, '');
+    const todayStr = localYmd(new Date()).replace(/-/g, '');
     const countTotal = await prisma.salaryAdvance.count();
     const advanceNumber = `ADV-${todayStr}-${(countTotal + 1).toString().padStart(4, '0')}`;
     const advanceDate = date ? new Date(date) : new Date();
@@ -9238,7 +9312,7 @@ app.post('/api/hr/payroll/generate', async (req: Request, res: Response) => {
     const totalDeductions = advancesDeducted + epfDeduction + otherDed;
     const netPayable = Math.max(0, grossEarnings - totalDeductions);
 
-    const dateStr = new Date().toISOString().slice(0, 10).replace(/-/g, '');
+    const dateStr = localYmd(new Date()).replace(/-/g, '');
     const countTotal = await prisma.payroll.count();
     const payslipNumber = `PAY-${parsedYear}${parsedMonth.toString().padStart(2, '0')}-${(countTotal + 1).toString().padStart(4, '0')}`;
 
@@ -9366,7 +9440,7 @@ app.put('/api/hr/payroll/:id/status', async (req: Request, res: Response) => {
 
       // If transitioning to PAID and no expense exists yet, create OPEX record
       if (status === 'PAID' && !existing.expenseId && existing.netPayable > 0) {
-        const dateStr = new Date().toISOString().slice(0, 10).replace(/-/g, '');
+        const dateStr = localYmd(new Date()).replace(/-/g, '');
         const countTodayExp = await tx.expense.count({
           where: {
             createdAt: { gte: new Date(new Date().setHours(0, 0, 0, 0)) }

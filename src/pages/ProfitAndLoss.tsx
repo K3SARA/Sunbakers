@@ -88,9 +88,11 @@ export const ProfitAndLoss: React.FC<ProfitAndLossProps> = ({ isActive }) => {
     const statementRows: (string | number)[][] = [
       ['Gross Invoiced Sales', m(sm.grossRevenue)],
       ['Less: Trade Discounts', `(${m(sm.discounts)})`],
+      ...(sm.returnsDeducted ? [['Less: Customer Returns', `(${m(sm.returnsDeducted)})`]] : []),
       ['Net Sales Revenue', m(sm.netRevenue)],
       ['Cost of Goods Sold (paid units)', `(${m(sm.cogs)})`],
       ['Promotional Free Issues Cost', `(${m(sm.freeIssueCost)})`],
+      ...(sm.resaleReturnsCost ? [['Less: Good Returns Back to Stock (cost)', m(sm.resaleReturnsCost)]] : []),
       ['Total Cost of Sales', `(${m(sm.totalCostOfSales)})`],
       ['Gross Profit', m(sm.grossProfit)],
       ['Gross Profit Margin', pct(sm.grossProfitMargin)],
@@ -160,9 +162,11 @@ export const ProfitAndLoss: React.FC<ProfitAndLossProps> = ({ isActive }) => {
     csv += 'FINANCIAL STATEMENT SUMMARY\n';
     csv += `Gross Invoiced Sales,${report.summary.grossRevenue}\n`;
     csv += `Trade Discounts,${report.summary.discounts}\n`;
+    csv += `Customer Returns,${report.summary.returnsDeducted || 0}\n`;
     csv += `Net Sales Revenue,${report.summary.netRevenue}\n`;
     csv += `Cost of Goods Sold (Paid Units),${report.summary.cogs}\n`;
     csv += `Promotional Free Issues Cost,${report.summary.freeIssueCost}\n`;
+    csv += `Good Returns Back to Stock (cost),${report.summary.resaleReturnsCost || 0}\n`;
     csv += `Total Cost of Sales,${report.summary.totalCostOfSales}\n`;
     csv += `Gross Profit,${report.summary.grossProfit}\n`;
     csv += `Gross Profit Margin %,${report.summary.grossProfitMargin.toFixed(2)}%\n`;
@@ -409,6 +413,14 @@ export const ProfitAndLoss: React.FC<ProfitAndLossProps> = ({ isActive }) => {
                     </span>
                   </div>
                 )}
+                {Boolean(report.summary.returnsDeducted) && (
+                  <div className="flex justify-between items-center pl-3 text-rose-600">
+                    <span>Less: Customer Returns (deducted on bills)</span>
+                    <span className="font-semibold">
+                      -{formatMoney(report.summary.returnsDeducted!)}
+                    </span>
+                  </div>
+                )}
                 <div className="flex justify-between items-center pl-3 pt-1 border-t border-slate-100/80 font-bold text-slate-900">
                   <span className="font-sans text-xs uppercase tracking-wide">Net Sales Revenue (Turnover)</span>
                   <span className="text-base text-blue-600">
@@ -439,6 +451,14 @@ export const ProfitAndLoss: React.FC<ProfitAndLossProps> = ({ isActive }) => {
                     {formatMoney(report.summary.freeIssueCost)}
                   </span>
                 </div>
+                {Boolean(report.summary.resaleReturnsCost) && (
+                  <div className="flex justify-between items-center pl-3 text-emerald-700">
+                    <span className="font-sans text-xs" title="Good-condition returns went back into stock, so their cost is taken off">
+                      Less: Good Returns Back to Stock (cost)
+                    </span>
+                    <span className="font-semibold">-{formatMoney(report.summary.resaleReturnsCost!)}</span>
+                  </div>
+                )}
                 <div className="flex justify-between items-center pl-3 pt-1 border-t border-slate-100/80 font-bold text-slate-900">
                   <span className="font-sans text-xs uppercase tracking-wide">Total Cost of Goods Sold</span>
                   <span className="text-base text-slate-900">

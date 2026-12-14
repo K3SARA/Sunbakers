@@ -446,6 +446,8 @@ export interface RepLiveStatus {
   todayCollections?: number;
   todayBillsCount: number;
   dailyTarget: number;
+  periodTarget?: number;
+  periodDays?: number;
   dailyAchievementPercentage: number;
   monthlyTarget: number;
   monthToDateSales: number;
@@ -526,9 +528,11 @@ export interface ProfitAndLossReport {
   summary: {
     grossRevenue: number;
     discounts: number;
+    returnsDeducted?: number;
     netRevenue: number;
     cogs: number;
     freeIssueCost: number;
+    resaleReturnsCost?: number;
     totalCostOfSales: number;
     grossProfit: number;
     grossProfitMargin: number;
@@ -711,6 +715,7 @@ export interface VehicleReturnItemDetail {
   driverName?: string | null;
   routeName?: string | null;
   routeCode?: string;
+  collectedVehicleNumber?: string;
   productId: string;
   productName: string;
   sku: string;
@@ -809,6 +814,8 @@ export interface RepWiseSummary {
   routeName?: string | null;
   routeCode?: string | null;
   dailyTarget: number;
+  periodTarget?: number;
+  periodDays?: number;
   monthlyTarget: number;
   targetNewClients: number;
   periodSales: number;
