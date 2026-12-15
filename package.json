@@ -25,6 +25,9 @@
     "prisma:migrate": "prisma migrate dev --name init",
     "prisma:seed": "tsx prisma/seed.ts",
     "db:wipe": "node scripts/wipe-data.js",
+    "db:local": "node scripts/local-db.cjs",
+    "db:local:reset": "node scripts/local-db.cjs --reset",
+    "dev:local": "node scripts/local-db.cjs && cross-env DATABASE_URL=file:./local-test.db PORT=4812 concurrently -k -n \"SERVER,VITE\" -c \"blue,green\" \"npm run dev:server\" \"npm run dev:vite\"",
     "use:postgres": "node -e \"require('fs').copyFileSync('prisma/schema.postgresql.prisma', 'prisma/schema.prisma')\" && prisma generate",
     "use:sqlite": "node -e \"require('fs').writeFileSync('prisma/schema.prisma', require('fs').readFileSync('prisma/schema.prisma', 'utf8').replace(/provider = \\\"postgresql\\\"/, 'provider = \\\"sqlite\\\"'))\" && prisma generate"
   },

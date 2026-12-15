@@ -87,6 +87,8 @@ export const Manufacturing: React.FC<ManufacturingProps> = ({ isActive }) => {
   const [runTargetQty, setRunTargetQty] = useState<string>('100');
   const [runOverhead, setRunOverhead] = useState<string>('0');
   const [runOverheadMode, setRunOverheadMode] = useState<'FIXED' | 'PERCENT'>('FIXED');
+  // Until the user types their own overhead, the run uses the recipe's "Est. Overhead Cost per Batch" scaled to the quantity
+  const [runOverheadEdited, setRunOverheadEdited] = useState<boolean>(false);
   const [runProducedBy, setRunProducedBy] = useState<string>('Production Line 1');
   const [runNotes, setRunNotes] = useState<string>('');
   const [submittingRun, setSubmittingRun] = useState<boolean>(false);
@@ -548,6 +550,19 @@ export const Manufacturing: React.FC<ManufacturingProps> = ({ isActive }) => {
   const multiplier = activeRunRecipe && activeRunRecipe.outputYield > 0
     ? targetOutput / activeRunRecipe.outputYield
     : 1;
+  const recipeOverheadForRun = Math.round((activeRunRecipe?.estimatedOverheadCost || 0) * (multiplier > 0 ? multiplier : 0) * 100) / 100;
+
+  // Each time the run window opens, start from the recipe's overhead again
+  useEffect(() => {
+    if (isRunModalOpen) setRunOverheadEdited(false);
+  }, [isRunModalOpen]);
+
+  // Fill the run overhead from the recipe (per batch x number of batches) until the user changes it
+  useEffect(() => {
+    if (!isRunModalOpen || runOverheadEdited) return;
+    setRunOverheadMode('FIXED');
+    setRunOverhead(String(recipeOverheadForRun));
+  }, [isRunModalOpen, runOverheadEdited, recipeOverheadForRun]);
 
   // Estimated raw material cost for the active run
   const runRawMaterialCost = useMemo(() => {
@@ -2005,7 +2020,7 @@ export const Manufacturing: React.FC<ManufacturingProps> = ({ isActive }) => {
                     <div className="flex items-center bg-slate-100 p-0.5 rounded-lg border border-slate-200/60">
                       <button
                         type="button"
-                        onClick={() => setRunOverheadMode('FIXED')}
+                        onClick={() => { setRunOverheadEdited(true); setRunOverheadMode('FIXED'); }}
                         className={`text-[9px] font-bold px-1.5 py-0.5 rounded-md transition ${
                           runOverheadMode === 'FIXED'
                             ? 'bg-white text-blue-700 shadow-2xs font-extrabold'
@@ -2016,7 +2031,7 @@ export const Manufacturing: React.FC<ManufacturingProps> = ({ isActive }) => {
                       </button>
                       <button
                         type="button"
-                        onClick={() => setRunOverheadMode('PERCENT')}
+                        onClick={() => { setRunOverheadEdited(true); setRunOverheadMode('PERCENT'); }}
                         className={`text-[9px] font-bold px-1.5 py-0.5 rounded-md transition ${
                           runOverheadMode === 'PERCENT'
                             ? 'bg-white text-blue-700 shadow-2xs font-extrabold'
@@ -2034,7 +2049,7 @@ export const Manufacturing: React.FC<ManufacturingProps> = ({ isActive }) => {
                       min="0"
                       step="any"
                       value={runOverhead}
-                      onChange={(e) => setRunOverhead(e.target.value)}
+                      onChange={(e) => { setRunOverheadEdited(true); setRunOverhead(e.target.value); }}
                       placeholder={runOverheadMode === 'PERCENT' ? 'e.g. 10' : '0'}
                       className="w-full bg-slate-50 border border-slate-200 rounded-xl pl-3.5 pr-8 py-2 text-sm font-mono font-bold text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-500"
                     />
@@ -2052,7 +2067,24 @@ export const Manufacturing: React.FC<ManufacturingProps> = ({ isActive }) => {
                       </span>
                     ) : (
                       <>
-                        Labor / electricity
+                        {!runOverheadEdited && (activeRunRecipe?.estimatedOverheadCost || 0) > 0 ? (
+                          <span className="text-blue-700 font-semibold">
+                            From recipe: {formatMoney(activeRunRecipe?.estimatedOverheadCost || 0)} per batch x {parseFloat(multiplier.toFixed(3))}
+                          </span>
+                        ) : (
+                          <>
+                            Labor / electricity
+                            {runOverheadEdited && (activeRunRecipe?.estimatedOverheadCost || 0) > 0 && (
+                              <button
+                                type="button"
+                                onClick={() => setRunOverheadEdited(false)}
+                                className="ml-1 text-blue-600 font-bold underline"
+                              >
+                                Use recipe ({formatMoney(recipeOverheadForRun)})
+                              </button>
+                            )}
+                          </>
+                        )}
                         {runRawMaterialCost > 0 && parseFloat(runOverhead) > 0 && (
                           <span className="text-purple-600 ml-1 font-semibold">
                             (= {((parseFloat(runOverhead) / runRawMaterialCost) * 100).toFixed(1)}% of materials)
