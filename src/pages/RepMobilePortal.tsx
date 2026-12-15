@@ -12,7 +12,7 @@ export const RepMobilePortal: React.FC<RepMobilePortalProps> = ({ user, onLogout
   const [activeInvoiceOrder, setActiveInvoiceOrder] = useState<Order | null>(null);
 
   return (
-    <div className="min-h-screen w-screen flex flex-col bg-[#F8FAFC] text-[#0F172A] overflow-x-hidden">
+    <div className="min-h-screen w-screen flex flex-col bg-[#F8FAFC] text-[#0F172A] overflow-x-clip">
       <RepBilling
         user={user}
         onLogout={onLogout}

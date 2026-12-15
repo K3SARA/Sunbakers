@@ -25,6 +25,8 @@ import {
   buildOptimisticOrder
 } from '../services/offlineSync';
 import { useCurrency } from '../context/CurrencyContext';
+import { QtyInput } from './QtyInput';
+import { allowsDecimalQty, formatQty, parseQtyInput } from '../utils/weightUnits';
 
 export interface DirectReturnLine {
   productId: string;
@@ -255,7 +257,11 @@ export const RepDirectReturnModal: React.FC<RepDirectReturnModalProps> = ({
       setError('Please select a product to return.');
       return;
     }
-    const qty = Math.max(1, parseInt(quantity.toString(), 10) || 1);
+    const qty = parseQtyInput(quantity, selectedProduct.unit);
+    if (qty <= 0) {
+      setError(`Enter a return quantity${allowsDecimalQty(selectedProduct.unit) ? ` in ${selectedProduct.unit} (e.g. 1.5)` : ''}.`);
+      return;
+    }
     const parsedPrice = parseFloat(unitPrice) >= 0 ? parseFloat(unitPrice) : selectedProduct.unitPrice;
     const finalReason = customReason.trim() || reason;
     const sourceOrd = selectedProduct.sourceOrders?.find(s => s.orderId === selectedSourceOrderId) || selectedProduct.sourceOrders?.[0];
@@ -331,7 +337,7 @@ export const RepDirectReturnModal: React.FC<RepDirectReturnModalProps> = ({
         cashReceived: 0,
         notes: notes.trim()
           ? `Direct Return Collect: ${notes.trim()}`
-          : `Direct Return Collect (${returnLines.length} items, ${totalReturnUnits} units)`
+          : `Direct Return Collect (${returnLines.length} items, ${formatQty(totalReturnUnits)} units)`
       };
 
       try {
@@ -647,21 +653,21 @@ export const RepDirectReturnModal: React.FC<RepDirectReturnModalProps> = ({
                 <div className="flex items-center gap-1.5">
                   <button
                     type="button"
-                    onClick={() => setQuantity(prev => Math.max(1, prev - 1))}
+                    onClick={() => setQuantity(prev => Math.max(allowsDecimalQty(selectedProduct?.unit) ? 0.5 : 1, Math.round((prev - 1) * 1000) / 1000))}
                     className="w-10 h-10 rounded-xl bg-slate-100 hover:bg-slate-200 active:scale-95 text-slate-700 font-black text-base flex items-center justify-center transition cursor-pointer"
                   >
                     -
                   </button>
-                  <input
-                    type="number"
-                    min="1"
+                  <QtyInput
                     value={quantity}
-                    onChange={e => setQuantity(Math.max(1, parseInt(e.target.value, 10) || 1))}
-                    className="flex-1 bg-slate-50 border border-slate-200 rounded-xl py-2 text-center text-sm font-bold text-slate-900 focus:outline-none focus:ring-2 focus:ring-amber-500 font-mono"
+                    unit={selectedProduct?.unit}
+                    onValueChange={setQuantity}
+                    placeholder={allowsDecimalQty(selectedProduct?.unit) ? '1.5' : '1'}
+                    className="flex-1 min-w-0 bg-slate-50 border border-slate-200 rounded-xl py-2 text-center text-sm font-bold text-slate-900 focus:outline-none focus:ring-2 focus:ring-amber-500 font-mono"
                   />
                   <button
                     type="button"
-                    onClick={() => setQuantity(prev => prev + 1)}
+                    onClick={() => setQuantity(prev => Math.round((prev + 1) * 1000) / 1000)}
                     className="w-10 h-10 rounded-xl bg-slate-100 hover:bg-slate-200 active:scale-95 text-slate-700 font-black text-base flex items-center justify-center transition cursor-pointer"
                   >
                     +
@@ -673,7 +679,7 @@ export const RepDirectReturnModal: React.FC<RepDirectReturnModalProps> = ({
                     <button
                       key={addVal}
                       type="button"
-                      onClick={() => setQuantity(prev => prev + addVal)}
+                      onClick={() => setQuantity(prev => Math.round((prev + addVal) * 1000) / 1000)}
                       className="px-2 py-0.5 bg-slate-100 hover:bg-amber-100 hover:text-amber-800 text-slate-600 rounded-lg text-[10px] font-bold transition cursor-pointer"
                     >
                       +{addVal}
@@ -756,7 +762,7 @@ export const RepDirectReturnModal: React.FC<RepDirectReturnModalProps> = ({
                   Return Slip Items ({returnLines.length})
                 </span>
                 <span className="text-xs font-mono font-bold text-amber-700">
-                  {totalReturnUnits} units
+                  {formatQty(totalReturnUnits)} units
                 </span>
               </div>
 
@@ -778,7 +784,7 @@ export const RepDirectReturnModal: React.FC<RepDirectReturnModalProps> = ({
                       </div>
                       <div className="flex items-center gap-2 text-[11px] text-slate-500 mt-0.5">
                         <span className="font-mono">
-                          {line.quantity} {line.productUnit} x {formatMoney(line.unitPrice)}
+                          {formatQty(line.quantity)} {line.productUnit} x {formatMoney(line.unitPrice)}
                         </span>
                         <span>•</span>
                         <span className="truncate italic text-slate-400">

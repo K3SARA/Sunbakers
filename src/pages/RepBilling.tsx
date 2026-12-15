@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, useRef } from 'react';
 import {
   Users,
   Search,
@@ -107,6 +107,19 @@ export const RepBilling: React.FC<RepBillingProps> = ({
 
   // Current Step: 1 = Customer, 2 = Cart, 3 = Brand, 4 = Products, 5 = Checkout
   const [currentStep, setCurrentStep] = useState<number>(1);
+  // Height of the fixed bottom nav, so the selected-customer panel can sit just above it.
+  const bottomNavRef = useRef<HTMLElement | null>(null);
+  const [bottomNavHeight, setBottomNavHeight] = useState<number>(72);
+  useEffect(() => {
+    const el = bottomNavRef.current;
+    if (!el) return;
+    const update = () => setBottomNavHeight(el.offsetHeight || 72);
+    update();
+    if (typeof ResizeObserver === 'undefined') return;
+    const ro = new ResizeObserver(update);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, []);
 
   // Global Data
   const [customers, setCustomers] = useState<Customer[]>([]);
@@ -1989,51 +2002,49 @@ export const RepBilling: React.FC<RepBillingProps> = ({
               })}
             </div>
 
-            {/* Selected Customer Inline Drawer (Only if selected) */}
+            {/* Selected Customer Action Panel: pinned just above the bottom nav so it is always visible on phones */}
             {selectedCustomer && (
-              <div className="p-3 bg-white border border-slate-200 rounded-xl space-y-2.5 shadow-xs animate-in fade-in">
-                {/* Direct Action Hub for Selected Customer */}
-                <div className="p-3 bg-slate-50 border border-slate-200/90 rounded-2xl space-y-2.5 shadow-2xs">
-                  <div className="flex items-center justify-between">
-                    <div>
-                      <span className="text-[10px] uppercase font-bold text-slate-500 tracking-wider block">
-                        {selectedCustomer.outstandingBalance > 0 ? 'Outstanding Credit Due' : 'Account Balance'}
-                      </span>
-                      <span className={`font-mono text-base font-black ${
+              <div
+                className="sticky z-20 p-2.5 bg-white border border-blue-200 rounded-xl space-y-2 shadow-[0_-6px_20px_rgba(15,23,42,0.12)] animate-in fade-in"
+                style={{ bottom: bottomNavHeight + 6 }}
+              >
+                {/* Customer + balance + quick collect/return in one row */}
+                <div className="flex items-center justify-between gap-2">
+                  <div className="min-w-0 flex-1">
+                    <p className="text-xs font-bold text-slate-900 truncate">{selectedCustomer.name}</p>
+                    <p className="text-[10px] font-semibold text-slate-500 leading-tight">
+                      {selectedCustomer.outstandingBalance > 0 ? 'Due ' : 'Balance '}
+                      <span className={`font-mono font-black text-xs ${
                         selectedCustomer.outstandingBalance > 0 ? 'text-rose-600' : 'text-emerald-700'
                       }`}>
                         {formatMoney(selectedCustomer.outstandingBalance || 0)}
                       </span>
-                    </div>
-
-                    <span className="text-[10px] font-bold text-slate-400 font-mono">
-                      Direct Route Actions
-                    </span>
+                    </p>
                   </div>
-
-                  <div className="grid grid-cols-2 gap-2">
+                  <div className="flex items-center gap-1.5 shrink-0">
                     <button
                       type="button"
                       onClick={() => {
                         setCollectingCustomer(selectedCustomer);
                         setShowCollectModal(true);
                       }}
-                      className="py-2.5 px-3 bg-emerald-600 hover:bg-emerald-700 active:scale-95 text-white font-bold text-xs rounded-xl flex items-center justify-center gap-1.5 shadow-xs transition cursor-pointer"
+                      className="px-2.5 py-2 bg-emerald-600 hover:bg-emerald-700 active:scale-95 text-white font-bold text-[11px] rounded-lg flex items-center gap-1 shadow-2xs transition cursor-pointer"
+                      title="Collect debt / outstanding without billing"
                     >
                       <Wallet className="w-3.5 h-3.5" />
-                      <span>Collect Debt</span>
+                      <span>Collect</span>
                     </button>
-
                     <button
                       type="button"
                       onClick={() => {
                         setDirectReturnCustomer(selectedCustomer);
                         setShowDirectReturnModal(true);
                       }}
-                      className="py-2.5 px-3 bg-amber-500 hover:bg-amber-600 active:scale-95 text-white font-bold text-xs rounded-xl flex items-center justify-center gap-1.5 shadow-xs transition cursor-pointer"
+                      className="px-2.5 py-2 bg-amber-500 hover:bg-amber-600 active:scale-95 text-white font-bold text-[11px] rounded-lg flex items-center gap-1 shadow-2xs transition cursor-pointer"
+                      title="Collect stale / market returns"
                     >
                       <RotateCcw className="w-3.5 h-3.5" />
-                      <span>Collect Return</span>
+                      <span>Return</span>
                     </button>
                   </div>
                 </div>
@@ -2043,7 +2054,7 @@ export const RepBilling: React.FC<RepBillingProps> = ({
                   <button
                     type="button"
                     onClick={() => setBillingMethod('NORMAL')}
-                    className={`py-2 px-3 rounded-lg text-xs font-bold transition ${
+                    className={`py-1.5 px-3 rounded-lg text-xs font-bold transition ${
                       billingMethod === 'NORMAL'
                         ? 'bg-blue-600 text-white shadow-xs'
                         : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
@@ -2055,7 +2066,7 @@ export const RepBilling: React.FC<RepBillingProps> = ({
                   <button
                     type="button"
                     onClick={() => setBillingMethod('BILL_TO_BILL')}
-                    className={`py-2 px-3 rounded-lg text-xs font-bold transition flex items-center justify-center gap-1 ${
+                    className={`py-1.5 px-3 rounded-lg text-xs font-bold transition flex items-center justify-center gap-1 ${
                       billingMethod === 'BILL_TO_BILL'
                         ? 'bg-amber-600 text-white shadow-xs'
                         : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
@@ -4683,7 +4694,7 @@ export const RepBilling: React.FC<RepBillingProps> = ({
       )}
 
       {/* PERSISTENT BOTTOM NAVIGATION DOCK (TARGETS, BILLS, COLLECTIONS, EXPENSES) */}
-      <nav className="fixed bottom-0 left-0 right-0 z-40 bg-white/95 backdrop-blur-md border-t border-slate-200/80 px-2 sm:px-3 py-2 shadow-[0_-4px_16px_rgba(0,0,0,0.06)] print:hidden">
+      <nav ref={bottomNavRef} className="fixed bottom-0 left-0 right-0 z-40 bg-white/95 backdrop-blur-md border-t border-slate-200/80 px-2 sm:px-3 py-2 shadow-[0_-4px_16px_rgba(0,0,0,0.06)] print:hidden">
         <div className="max-w-lg mx-auto grid grid-cols-4 gap-1.5 sm:gap-2">
           {/* 1. Daily Sales Target */}
           <button

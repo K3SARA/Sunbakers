@@ -9,11 +9,13 @@ export const isGramUnit = (unit?: string): boolean => {
   return u === 'g' || u === 'gram' || u === 'grams';
 };
 
-export const isKgUnit = (unit?: string): boolean => {
-  if (!unit) return false;
-  const u = unit.trim().toLowerCase();
-  return u === 'kg' || u === 'kgs' || u === 'kilogram' || u === 'kilograms';
-};
+/** Unit name reduced to its letters: "Kilo Grams" -> "kilograms", "Ltr." -> "ltr", "1L" -> "l". */
+const unitLetters = (unit?: string): string => (unit || '').toLowerCase().replace(/[^a-z]/g, '');
+
+const KG_UNITS = ['kg', 'kgs', 'kilo', 'kilos', 'kilogram', 'kilograms', 'kilogramme', 'kilogrammes'];
+const LITRE_UNITS = ['l', 'lt', 'lts', 'ltr', 'ltrs', 'litr', 'litre', 'litres', 'liter', 'liters'];
+
+export const isKgUnit = (unit?: string): boolean => KG_UNITS.includes(unitLetters(unit));
 
 export const isWeightUnit = (unit?: string): boolean => {
   return isGramUnit(unit) || isKgUnit(unit);
@@ -66,11 +68,7 @@ export const convertToInventoryBaseQty = (
 };
 
 
-export const isLitreUnit = (unit?: string): boolean => {
-  if (!unit) return false;
-  const u = unit.trim().toLowerCase();
-  return ['l', 'ltr', 'ltrs', 'litre', 'litres', 'liter', 'liters'].includes(u);
-};
+export const isLitreUnit = (unit?: string): boolean => LITRE_UNITS.includes(unitLetters(unit));
 
 /** Kg and Litre items can be billed and moved in decimals (1.5 = 1 Kg 500 g). Everything else is whole units. */
 export const allowsDecimalQty = (unit?: string): boolean => isKgUnit(unit) || isLitreUnit(unit);

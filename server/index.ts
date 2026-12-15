@@ -53,8 +53,10 @@ const parseQty = (v: any): number => {
   const n = parseFloat(v);
   return Number.isFinite(n) && n > 0 ? roundQty(n) : 0;
 };
+// Kg and Litre items (any spelling: "Kg", "Kilo Grams", "Ltr.", "1L") can be billed in decimals. Keep in step with src/utils/weightUnits.ts.
 const allowsDecimalQty = (unit?: string | null) =>
-  ['kg', 'kgs', 'kilogram', 'kilograms', 'l', 'ltr', 'ltrs', 'litre', 'litres', 'liter', 'liters'].includes((unit || '').trim().toLowerCase());
+  ['kg', 'kgs', 'kilo', 'kilos', 'kilogram', 'kilograms', 'kilogramme', 'kilogrammes',
+   'l', 'lt', 'lts', 'ltr', 'ltrs', 'litr', 'litre', 'litres', 'liter', 'liters'].includes((unit || '').toLowerCase().replace(/[^a-z]/g, ''));
 const assertQtyAllowed = (product: { name: string; unit?: string | null }, ...qtys: number[]) => {
   if (allowsDecimalQty(product.unit)) return;
   if (qtys.some(q => !Number.isInteger(q))) {

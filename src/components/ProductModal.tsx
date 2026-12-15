@@ -169,7 +169,7 @@ export const ProductModal: React.FC<ProductModalProps> = ({
                     ...prev,
                     isRawMaterial: false,
                     category: prev.category === 'Raw Materials' ? 'Beverages' : prev.category,
-                    unit: ['Kg', 'g', 'Litre', 'ml'].includes(prev.unit) ? 'Case' : prev.unit
+                    unit: ['g', 'ml'].includes(prev.unit) ? 'Case' : prev.unit
                   }));
                 }}
                 className={`py-2 px-3 rounded-xl text-xs font-bold transition flex items-center justify-center gap-1.5 ${
@@ -277,8 +277,15 @@ export const ProductModal: React.FC<ProductModalProps> = ({
                     <option value="Pack">Pack</option>
                     <option value="Unit">Unit</option>
                     <option value="Kg">Kg (Kilograms)</option>
+                    <option value="Litre">Litre</option>
                     <option value="g">g (Grams)</option>
                   </>
+                )}
+                {/* Keep a unit saved earlier that is not in the list (e.g. "Kilo"), so editing does not lose it */}
+                {formData.unit && !(formData.isRawMaterial
+                  ? ['g', 'Kg', 'Litre', 'ml', 'Pieces', 'Bag', 'Box', 'Unit']
+                  : ['Case', 'Box', 'Carton', 'Bag', 'Pack', 'Unit', 'Kg', 'Litre', 'g']).includes(formData.unit) && (
+                  <option value={formData.unit}>{formData.unit}</option>
                 )}
               </select>
             </div>
