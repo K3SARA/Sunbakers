@@ -57,6 +57,29 @@ const parseQty = (v: any): number => {
 const allowsDecimalQty = (unit?: string | null) =>
   ['kg', 'kgs', 'kilo', 'kilos', 'kilogram', 'kilograms', 'kilogramme', 'kilogrammes',
    'l', 'lt', 'lts', 'ltr', 'ltrs', 'litr', 'litre', 'litres', 'liter', 'liters'].includes((unit || '').toLowerCase().replace(/[^a-z]/g, ''));
+// A bill sent again (offline sync retry) must not be saved twice. New apps send a hidden unique clientRef with
+// each bill, because bill numbers now count up (ORD-20261216-7709-001) and two phones could pick the same number.
+// Old apps only send their random bill number, which is then the duplicate check.
+async function findAlreadySavedBill(clientRef: string | null, orderNumber: string | null) {
+  const include = { customer: true, lorry: true, route: true, items: { include: { product: true } }, returns: { include: { product: true } } };
+  if (clientRef) return prisma.order.findFirst({ where: { clientRef }, include });
+  if (orderNumber) return prisma.order.findUnique({ where: { orderNumber }, include });
+  return null;
+}
+// The wanted bill number, or if another bill already has it, the next free number in the same series (...-007 -> ...-008).
+async function freeOrderNumber(db: any, wanted: string): Promise<string> {
+  if (!(await db.order.findUnique({ where: { orderNumber: wanted }, select: { id: true } }))) return wanted;
+  const m = wanted.match(/^(.*-)(\d+)$/);
+  const prefix = m ? m[1] : wanted + '-';
+  const width = m ? Math.max(3, m[2].length) : 3;
+  const taken = await db.order.findMany({ where: { orderNumber: { startsWith: prefix } }, select: { orderNumber: true } });
+  let max = 0;
+  for (const o of taken) {
+    const rest = o.orderNumber.slice(prefix.length);
+    if (/^\d+$/.test(rest)) max = Math.max(max, parseInt(rest, 10));
+  }
+  return prefix + String(max + 1).padStart(width, '0');
+}
 const assertQtyAllowed = (product: { name: string; unit?: string | null }, ...qtys: number[]) => {
   if (allowsDecimalQty(product.unit)) return;
   if (qtys.some(q => !Number.isInteger(q))) {
@@ -96,11 +119,13 @@ async function ensureSchemaUpgrades() {
     ['Product', 'discountPercent', 'REAL NOT NULL DEFAULT 0', 'DOUBLE PRECISION NOT NULL DEFAULT 0'],
     ['Product', 'isFilling', 'BOOLEAN NOT NULL DEFAULT false', 'BOOLEAN NOT NULL DEFAULT false'],
     ['Order', 'repId', 'TEXT', 'TEXT'],
-    ['OrderReturn', 'attributedRepId', 'TEXT', 'TEXT']
+    ['OrderReturn', 'attributedRepId', 'TEXT', 'TEXT'],
+    ['Order', 'clientRef', 'TEXT', 'TEXT']
   ];
   const indexes: Array<[string, string, string]> = [
     ['Order_repId_idx', 'Order', 'repId'],
-    ['OrderReturn_attributedRepId_idx', 'OrderReturn', 'attributedRepId']
+    ['OrderReturn_attributedRepId_idx', 'OrderReturn', 'attributedRepId'],
+    ['Order_clientRef_idx', 'Order', 'clientRef']
   ];
   // Decimal stock columns (Float) need no change on SQLite: its integer columns also store decimals.
   // On PostgreSQL, turn any quantity column still typed integer into double precision.
@@ -3110,6 +3135,7 @@ app.post('/api/lorries/:id/bills', async (req: Request, res: Response) => {
     routeId: requestedRouteId, // Route the rep selected on the mobile app (optional)
     repId: requestedRepId, // Logged-in rep (User) making the bill (optional)
     orderNumber: clientOrderNumber,
+    clientRef: rawClientRef, // Hidden unique id of this bill from the phone (duplicate check on re-send)
     paperBillNumber,
     customerId,
     items,
@@ -3128,40 +3154,14 @@ app.post('/api/lorries/:id/bills', async (req: Request, res: Response) => {
   }
 
   // Idempotency: if offline-synced bill with clientOrderNumber already exists, return it without re-deducting stock
-  const trimmedClientOrderNumber = typeof clientOrderNumber === 'string' ? clientOrderNumber.trim() : '';
-  if (trimmedClientOrderNumber) {
-    const existingOrder = await prisma.order.findUnique({
-      where: { orderNumber: trimmedClientOrderNumber },
-      include: {
-        customer: true,
-        lorry: true,
-        route: true,
-        items: { include: { product: true } },
-        returns: { include: { product: true } }
-      }
-    });
-    if (existingOrder) {
-      return res.status(200).json(existingOrder);
-    }
-  }
+  const billClientRef = typeof rawClientRef === 'string' && rawClientRef.trim() ? rawClientRef.trim().slice(0, 64) : null;
 
   try {
     // Idempotency check for offline-synced bills with client-generated unique orderNumber
     const trimmedClientOrderNumber = typeof clientOrderNumber === 'string' && clientOrderNumber.trim() ? clientOrderNumber.trim() : null;
-    if (trimmedClientOrderNumber) {
-      const existingOrder = await prisma.order.findUnique({
-        where: { orderNumber: trimmedClientOrderNumber },
-        include: {
-          customer: true,
-          lorry: true,
-          route: true,
-          items: { include: { product: true } },
-          returns: { include: { product: true } }
-        }
-      });
-      if (existingOrder) {
-        return res.status(200).json(existingOrder);
-      }
+    const existingOrder = await findAlreadySavedBill(billClientRef, trimmedClientOrderNumber);
+    if (existingOrder) {
+      return res.status(200).json(existingOrder);
     }
     const orderResult = await prisma.$transaction(async (tx) => {
       const lorry = await tx.lorry.findUniqueOrThrow({
@@ -3425,23 +3425,15 @@ app.post('/api/lorries/:id/bills', async (req: Request, res: Response) => {
 
       // Order number
       const todayStr = localYmd(new Date()).replace(/-/g, '');
-      let orderNumber = trimmedClientOrderNumber;
-      if (!orderNumber) {
-        const countToday = await tx.order.count({
-          where: {
-            createdAt: {
-              gte: new Date(new Date().setHours(0, 0, 0, 0))
-            }
-          }
-        });
-        orderNumber = `ORD-${todayStr}-${(countToday + 1).toString().padStart(4, '0')}`;
-      }
+      // Bill numbers count up; if another bill already has this number, take the next free one in the series
+      const orderNumber = await freeOrderNumber(tx, trimmedClientOrderNumber || `ORD-${todayStr}-0001`);
 
       // 3. Create Order
       const newOrder = await tx.order.create({
         data: {
           createdAt: clientMoment(req.body.billedAt),
           orderNumber,
+          clientRef: billClientRef,
           paperBillNumber: paperBillNumber?.trim() || null,
           customerId,
           lorryId,
@@ -4806,6 +4798,7 @@ app.get('/api/orders/:id', async (req: Request, res: Response) => {
 app.post('/api/orders', async (req: Request, res: Response) => {
   const {
     orderNumber: clientOrderNumber,
+    clientRef: rawClientRef,
     customerId,
     walkInName,
     walkInPhone,
@@ -4831,23 +4824,13 @@ app.post('/api/orders', async (req: Request, res: Response) => {
   if ((!Array.isArray(items) || items.length === 0) && (!Array.isArray(returnItems) || returnItems.length === 0)) {
     return res.status(400).json({ error: 'At least one bill item or return item is required for the bill.' });
   }
+  const billClientRef = typeof rawClientRef === 'string' && rawClientRef.trim() ? rawClientRef.trim().slice(0, 64) : null;
 
   try {
     const trimmedClientOrderNumber = typeof clientOrderNumber === 'string' && clientOrderNumber.trim() ? clientOrderNumber.trim() : null;
-    if (trimmedClientOrderNumber) {
-      const existingOrder = await prisma.order.findUnique({
-        where: { orderNumber: trimmedClientOrderNumber },
-        include: {
-          customer: true,
-          lorry: true,
-          route: true,
-          items: { include: { product: true } },
-          returns: { include: { product: true } }
-        }
-      });
-      if (existingOrder) {
-        return res.status(200).json(existingOrder);
-      }
+    const existingOrder = await findAlreadySavedBill(billClientRef, trimmedClientOrderNumber);
+    if (existingOrder) {
+      return res.status(200).json(existingOrder);
     }
     const newOrder = await prisma.$transaction(async (tx) => {
       let customer;
@@ -5096,22 +5079,14 @@ app.post('/api/orders', async (req: Request, res: Response) => {
       const balanceAmount = Math.max(0, netTotal - paidAmount);
 
       const todayStr = localYmd(new Date()).replace(/-/g, '');
-      let orderNumber = trimmedClientOrderNumber;
-      if (!orderNumber) {
-        const countToday = await tx.order.count({
-          where: {
-            createdAt: {
-              gte: new Date(new Date().setHours(0, 0, 0, 0))
-            }
-          }
-        });
-        orderNumber = `ORD-${todayStr}-${(countToday + 1).toString().padStart(4, '0')}`;
-      }
+      // Bill numbers count up; if another bill already has this number, take the next free one in the series
+      const orderNumber = await freeOrderNumber(tx, trimmedClientOrderNumber || `ORD-${todayStr}-0001`);
 
       const createdOrder = await tx.order.create({
         data: {
           createdAt: clientMoment(req.body.billedAt),
           orderNumber,
+          clientRef: billClientRef,
           paperBillNumber: paperBillNumber?.trim() || null,
           customerId: customer.id,
           lorryId: req.body.lorryId || null,

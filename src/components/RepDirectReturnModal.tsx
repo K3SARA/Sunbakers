@@ -22,6 +22,8 @@ import {
   OfflineQueue,
   isNetworkError,
   generateUniqueOrderNumber,
+  generateBillClientRef,
+  noteBillNumbers,
   buildOptimisticOrder
 } from '../services/offlineSync';
 import { useCurrency } from '../context/CurrencyContext';
@@ -328,6 +330,7 @@ export const RepDirectReturnModal: React.FC<RepDirectReturnModalProps> = ({
       const orderNumber = generateUniqueOrderNumber(lorry?.vehicleNumber || 'RET');
       const payload = {
         orderNumber,
+        clientRef: generateBillClientRef(),
         customerId: activeCustomer.id,
         items: [], // Direct return collection has 0 sales items
         returnItems: returnItemsPayload,
@@ -342,6 +345,7 @@ export const RepDirectReturnModal: React.FC<RepDirectReturnModalProps> = ({
 
       try {
         const createdOrder = await LorryService.enterDriverBill(lorryId, payload);
+        noteBillNumbers([createdOrder.orderNumber, orderNumber]);
         onReturnRecorded(createdOrder, totalReturnCredit, activeCustomer.id);
         onClose();
       } catch (err: any) {
@@ -353,6 +357,7 @@ export const RepDirectReturnModal: React.FC<RepDirectReturnModalProps> = ({
             payload,
             label: `Return ${orderNumber} (${activeCustomer.name})`
           });
+          noteBillNumbers([orderNumber]);
           const optimisticOrder = buildOptimisticOrder({
             orderNumber,
             customer: activeCustomer,

@@ -40,6 +40,8 @@ import {
   OfflineQueue,
   isNetworkError,
   generateUniqueOrderNumber,
+  generateBillClientRef,
+  noteBillNumbers,
   generateUniqueReceiptNumber,
   buildOptimisticOrder,
   buildOptimisticExpense
@@ -327,6 +329,7 @@ export const RepBilling: React.FC<RepBillingProps> = ({
         activeRange.to || undefined
       );
       OfflineCache.save('finished_bills', orders);
+      noteBillNumbers(orders.map(o => o.orderNumber));
       setFinishedBills(orders);
     } catch (err) {
       if (isNetworkError(err)) {
@@ -1404,6 +1407,8 @@ export const RepBilling: React.FC<RepBillingProps> = ({
         // When the bill was made on the phone; an offline bill keeps this time when it syncs later
         billedAt: new Date().toISOString(),
         orderNumber: clientOrderNumber,
+        // Hidden unique id: a bill re-sent after a dropped connection is saved only once
+        clientRef: generateBillClientRef(),
         customerId: selectedCustomerId,
         paymentMethod,
         cashReceived: paymentMethod === 'PARTIAL' ? (parseFloat(partialCashReceived) || 0) : undefined,
@@ -1431,6 +1436,7 @@ export const RepBilling: React.FC<RepBillingProps> = ({
           createdOrder = await OrderService.create(orderPayload);
         }
 
+        noteBillNumbers([createdOrder.orderNumber, clientOrderNumber]);
         setCheckoutSuccessOrder(createdOrder);
         await Promise.all([
           loadTargets(selectedLorryId || undefined),
@@ -1446,6 +1452,7 @@ export const RepBilling: React.FC<RepBillingProps> = ({
             payload: orderPayload,
             label: `${clientOrderNumber} (${selectedCustomer.name})`
           });
+          noteBillNumbers([clientOrderNumber]);
 
           const optimisticOrder = buildOptimisticOrder({
             orderNumber: clientOrderNumber,

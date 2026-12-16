@@ -45,13 +45,17 @@ export function isNetworkError(err: any): boolean {
   return false;
 }
 
-/**
- * Generates a globally unique, collision-free Bill ID on the device so that
- * offline printed receipts and synced server bills share the exact same ID.
- * Example: ORD-20261126-L1-7K4M
- */
-export function generateUniqueOrderNumber(deviceTag?: string): string {
-  const now = new Date();
+// ---------------------------------------------------------------------------
+// Bill numbers: ORD-<date>-<lorry tag>-001, 002, 003 ... counting per lorry per day.
+// The number is made on the phone so an offline printed bill and the synced bill match.
+// The highest number this phone has seen for the series (its own bills, queued offline bills and
+// the lorry's bills loaded from the server) is kept, and the next bill takes that + 1.
+// If two phones still pick the same number, the server gives the later bill the next free number.
+// ---------------------------------------------------------------------------
+const BILL_SEQ_PREFIX = 'sb_bill_seq_';
+const BILL_NUMBER_RE = /^(ORD-\d{8}-[A-Z0-9]+-)(\d+)$/;
+
+const billSeriesPrefix = (deviceTag?: string, now = new Date()): string => {
   const y = now.getFullYear();
   const m = String(now.getMonth() + 1).padStart(2, '0');
   const d = String(now.getDate()).padStart(2, '0');
@@ -59,9 +63,65 @@ export function generateUniqueOrderNumber(deviceTag?: string): string {
     .replace(/[^a-zA-Z0-9]/g, '')
     .toUpperCase()
     .slice(-4) || 'REP';
-  const timePart = (now.getTime() % 1679616).toString(36).toUpperCase().padStart(4, '0').slice(-2);
-  const randPart = Math.floor(Math.random() * 1296).toString(36).toUpperCase().padStart(2, '0');
-  return `ORD-${y}${m}${d}-${cleanTag}-${timePart}${randPart}`;
+  return `ORD-${y}${m}${d}-${cleanTag}-`;
+};
+
+const readSeq = (prefix: string): number => {
+  try {
+    return parseInt(localStorage.getItem(BILL_SEQ_PREFIX + prefix) || '0', 10) || 0;
+  } catch {
+    return 0;
+  }
+};
+
+/** Remember bill numbers already used (saved, queued or seen from the server) so the next one counts on from them. */
+export function noteBillNumbers(numbers: Array<string | null | undefined>): void {
+  const best = new Map<string, number>();
+  for (const num of numbers) {
+    const m = BILL_NUMBER_RE.exec((num || '').trim());
+    if (!m) continue;
+    const n = parseInt(m[2], 10);
+    if (n > (best.get(m[1]) || 0)) best.set(m[1], n);
+  }
+  best.forEach((n, prefix) => {
+    if (n > readSeq(prefix)) {
+      try {
+        localStorage.setItem(BILL_SEQ_PREFIX + prefix, String(n));
+      } catch {
+        // storage full: the server still keeps numbers unique
+      }
+    }
+  });
+}
+
+/**
+ * Next bill number for this lorry today, e.g. ORD-20261216-7709-004.
+ * It is only reserved once the bill is saved or queued (call noteBillNumbers then), so a failed bill leaves no gap.
+ */
+export function generateUniqueOrderNumber(deviceTag?: string): string {
+  const prefix = billSeriesPrefix(deviceTag);
+  // Count on from queued offline bills and the cached bill list too
+  noteBillNumbers([
+    ...OfflineQueue.getAll().map(q => q.payload?.orderNumber),
+    ...OfflineCache.load<Order[]>('finished_bills', []).map(o => o?.orderNumber)
+  ]);
+  // Drop counters of earlier days
+  try {
+    const today = prefix.slice(0, 13); // "ORD-YYYYMMDD-"
+    for (let i = localStorage.length - 1; i >= 0; i--) {
+      const key = localStorage.key(i);
+      if (key && key.startsWith(BILL_SEQ_PREFIX) && !key.startsWith(BILL_SEQ_PREFIX + today)) localStorage.removeItem(key);
+    }
+  } catch {
+    // ignore
+  }
+  return prefix + String(readSeq(prefix) + 1).padStart(3, '0');
+}
+
+/** Hidden unique id sent with each bill, so a bill sent twice (offline retry) is saved only once. */
+export function generateBillClientRef(): string {
+  const rand = Math.random().toString(36).slice(2, 10);
+  return `${Date.now().toString(36)}-${rand}${Math.random().toString(36).slice(2, 6)}`.toUpperCase();
 }
 
 export function generateUniqueReceiptNumber(prefix = 'RCP', deviceTag?: string): string {

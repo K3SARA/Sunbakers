@@ -183,6 +183,7 @@ model Customer {
 model Order {
   id              String   @id @default(uuid())
   orderNumber     String   @unique // e.g. "ORD-20261030-0001"
+  clientRef       String? // Hidden unique id from the phone, so a re-sent offline bill is not saved twice
   paperBillNumber String? // Physical paper bill slip number brought by driver
   customerId      String
   customer        Customer @relation(fields: [customerId], references: [id])
@@ -218,6 +219,7 @@ model Order {
   allocations BillPaymentAllocation[]
 
   @@index([repId])
+  @@index([clientRef])
 }
 
 model OrderItem {
