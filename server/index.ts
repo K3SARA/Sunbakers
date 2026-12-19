@@ -2628,136 +2628,136 @@ app.post('/api/lorries/:id/load', async (req: Request, res: Response) => {
         include: { route: true }
       });
 
-      // Generate Loading Number (e.g. LOAD-20261030-001)
-      const todayStr = localYmd(new Date()).replace(/-/g, '');
-      const countToday = await tx.lorryLoading.count({
-        where: {
-          createdAt: {
-            gte: new Date(new Date().setHours(0, 0, 0, 0))
-          }
-        }
+      // One gate pass per trip: if the lorry already has an open gate pass (not settled yet),
+      // this loading is added to it as a top-up instead of opening a new sheet.
+      let openLoading = await tx.lorryLoading.findFirst({
+        where: { lorryId, status: { in: ['LOADED', 'IN_TRANSIT'] } },
+        orderBy: { date: 'desc' },
+        include: { items: true }
       });
-      const loadingNumber = `LOAD-${todayStr}-${(countToday + 1).toString().padStart(3, '0')}`;
+      // A sheet left open from before the lorry's last settlement is stale (that settlement already
+      // emptied the lorry), so it is not topped up; a new gate pass is opened instead.
+      if (openLoading) {
+        const lastSettled = await tx.lorryLoading.findFirst({
+          where: { lorryId, status: 'SETTLED', date: { gt: openLoading.date } }, select: { id: true }
+        });
+        if (lastSettled) openLoading = null;
+      }
 
-      // Check warehouse stock availability
+      // Check warehouse stock availability (the same product may be on more than one row)
+      const wanted = new Map<string, { qty: number; freeQty: number }>();
       for (const item of items) {
         const qty = parseQty(item.quantity);
         const freeQty = parseQty(item.freeQuantity);
         if (qty <= 0 && freeQty <= 0) continue;
-
-        const product = await tx.product.findUniqueOrThrow({ where: { id: item.productId } });
-        assertQtyAllowed(product, qty, freeQty);
-        if (qty > 0 && product.currentStock + QTY_EPS < qty) {
-          throw new Error(`Insufficient warehouse regular stock for "${product.name}". Available: ${product.currentStock} ${product.unit}, requested: ${qty}`);
+        const w = wanted.get(item.productId) || { qty: 0, freeQty: 0 };
+        w.qty = roundQty(w.qty + qty);
+        w.freeQty = roundQty(w.freeQty + freeQty);
+        wanted.set(item.productId, w);
+      }
+      if (wanted.size === 0) throw new Error('Enter a quantity for at least one item.');
+      for (const [productId, w] of wanted) {
+        const product = await tx.product.findUniqueOrThrow({ where: { id: productId } });
+        assertQtyAllowed(product, w.qty, w.freeQty);
+        if (w.qty > 0 && product.currentStock + QTY_EPS < w.qty) {
+          throw new Error(`Insufficient warehouse regular stock for "${product.name}". Available: ${product.currentStock} ${product.unit}, requested: ${w.qty}`);
         }
-        if (freeQty > 0 && product.freeStock + QTY_EPS < freeQty) {
-          throw new Error(`Insufficient warehouse free issue stock for "${product.name}". Available: ${product.freeStock} ${product.unit}, requested: ${freeQty}`);
+        if (w.freeQty > 0 && product.freeStock + QTY_EPS < w.freeQty) {
+          throw new Error(`Insufficient warehouse free issue stock for "${product.name}". Available: ${product.freeStock} ${product.unit}, requested: ${w.freeQty}`);
         }
       }
 
-      // Create LorryLoading sheet
-      const newLoading = await tx.lorryLoading.create({
-        data: {
-          loadingNumber,
-          lorryId,
-          routeId: lorry.routeId,
-          status: 'LOADED',
-          notes: notes?.trim() || `Morning dispatch for route ${lorry.route?.name || 'Assigned Route'}`
-        }
-      });
+      let sheet: { id: string; loadingNumber: string; notes: string | null };
+      if (openLoading) {
+        sheet = openLoading;
+      } else {
+        // Next free gate pass number for today (e.g. LOAD-20261030-003)
+        const prefix = `LOAD-${localYmd(new Date()).replace(/-/g, '')}-`;
+        const todays = await tx.lorryLoading.findMany({ where: { loadingNumber: { startsWith: prefix } }, select: { loadingNumber: true } });
+        const maxSeq = todays.reduce((m, l) => {
+          const n = parseInt(l.loadingNumber.slice(prefix.length), 10);
+          return Number.isFinite(n) ? Math.max(m, n) : m;
+        }, 0);
+        sheet = await tx.lorryLoading.create({
+          data: {
+            loadingNumber: `${prefix}${String(maxSeq + 1).padStart(3, '0')}`,
+            lorryId,
+            routeId: lorry.routeId,
+            status: 'LOADED',
+            notes: notes?.trim() || `Morning dispatch for route ${lorry.route?.name || 'Assigned Route'}`
+          }
+        });
+      }
+      const loadingNumber = sheet.loadingNumber;
+      const topUp = !!openLoading;
 
-      let totalLoadedUnits = 0;
-
-      // Transfer stock from warehouse to lorry
-      for (const item of items) {
-        const qty = parseQty(item.quantity);
-        const freeQty = parseQty(item.freeQuantity);
-        if (qty <= 0 && freeQty <= 0) continue;
-
-        totalLoadedUnits += (qty + freeQty);
+      let addedUnits = 0;
+      for (const [productId, w] of wanted) {
+        const qty = w.qty;
+        const freeQty = w.freeQty;
+        addedUnits += qty + freeQty;
 
         // 1. Deduct Warehouse Stock
         await tx.product.update({
-          where: { id: item.productId },
+          where: { id: productId },
           data: {
             currentStock: qty > 0 ? { decrement: qty } : undefined,
             freeStock: freeQty > 0 ? { decrement: freeQty } : undefined
           }
         });
 
-        // 2. Record Warehouse Outward Movement
+        // 2. Record Warehouse Outward Movement (all loads of the trip carry the same gate pass number)
+        const what = topUp ? 'Top-up loaded' : 'Loaded';
         if (qty > 0) {
           await tx.stockMovement.create({
-            data: {
-              productId: item.productId,
-              type: 'LORRY_LOAD',
-              quantity: -qty,
-              isFreeIssue: false,
-              referenceId: loadingNumber,
-              notes: `Loaded into Lorry ${lorry.vehicleNumber} (${lorry.driverName})`
-            }
+            data: { productId, type: 'LORRY_LOAD', quantity: -qty, isFreeIssue: false, referenceId: loadingNumber,
+              notes: `${what} into Lorry ${lorry.vehicleNumber} (${lorry.driverName})` }
           });
         }
-
         if (freeQty > 0) {
           await tx.stockMovement.create({
-            data: {
-              productId: item.productId,
-              type: 'LORRY_LOAD',
-              quantity: -freeQty,
-              isFreeIssue: true,
-              referenceId: loadingNumber,
-              notes: `Free issue stock loaded into Lorry ${lorry.vehicleNumber} (${lorry.driverName})`
-            }
+            data: { productId, type: 'LORRY_LOAD', quantity: -freeQty, isFreeIssue: true, referenceId: loadingNumber,
+              notes: `Free issue stock ${what.toLowerCase()} into Lorry ${lorry.vehicleNumber} (${lorry.driverName})` }
           });
         }
 
         // 3. Increment Lorry Floating Stock
         await tx.lorryStock.upsert({
-          where: {
-            lorryId_productId: {
-              lorryId,
-              productId: item.productId
-            }
-          },
-          update: {
-            quantity: { increment: qty },
-            freeQuantity: { increment: freeQty }
-          },
-          create: {
-            lorryId,
-            productId: item.productId,
-            quantity: qty,
-            freeQuantity: freeQty
-          }
+          where: { lorryId_productId: { lorryId, productId } },
+          update: { quantity: { increment: qty }, freeQuantity: { increment: freeQty } },
+          create: { lorryId, productId, quantity: qty, freeQuantity: freeQty }
         });
 
-        // 4. Record Loading Item
-        await tx.lorryLoadingItem.create({
-          data: {
-            loadingId: newLoading.id,
-            productId: item.productId,
-            loadedQty: qty,
-            loadedFreeQty: freeQty,
-            soldQty: 0,
-            freeQty: 0,
-            returnedQty: 0,
-            returnedFreeQty: 0,
-            discrepancyQty: 0
-          }
-        });
+        // 4. Gate pass line: add to the product's line, or start one
+        const line = openLoading?.items.find(i => i.productId === productId);
+        if (line) {
+          await tx.lorryLoadingItem.update({
+            where: { id: line.id },
+            data: { loadedQty: { increment: qty }, loadedFreeQty: { increment: freeQty } }
+          });
+        } else {
+          await tx.lorryLoadingItem.create({
+            data: { loadingId: sheet.id, productId, loadedQty: qty, loadedFreeQty: freeQty, soldQty: 0, freeQty: 0, returnedQty: 0, returnedFreeQty: 0, discrepancyQty: 0 }
+          });
+        }
       }
 
-      // Update total units count
       await roundQtyNoise(tx);
-      return await tx.lorryLoading.update({
-        where: { id: newLoading.id },
-        data: { totalLoadedItems: totalLoadedUnits },
+      const stamp = new Date().toLocaleString('en-GB', { dateStyle: 'short', timeStyle: 'short' });
+      const updatedSheet = await tx.lorryLoading.update({
+        where: { id: sheet.id },
+        data: {
+          totalLoadedItems: { increment: roundQty(addedUnits) },
+          ...(topUp
+            ? { notes: [sheet.notes, `[Top-up ${stamp}: ${roundQty(addedUnits)} units${notes?.trim() ? ` - ${notes.trim()}` : ''}]`].filter(Boolean).join('\n') }
+            : {})
+        },
         include: {
           lorry: { include: { route: true } },
           items: { include: { product: true } }
         }
       });
+      return { ...updatedSheet, toppedUp: topUp, addedUnits: roundQty(addedUnits) };
     });
 
     res.status(201).json(loadingSession);
@@ -3753,6 +3753,34 @@ app.post('/api/lorries/:id/settle', async (req: Request, res: Response) => {
             freeQuantity: 0
           }
         });
+      }
+
+      // Anything else still on the lorry (e.g. stock that came in by a transfer before the gate pass was opened)
+      // goes back to the warehouse too, so a settled lorry holds nothing.
+      const settledIds = new Set((returns || []).map((r: any) => r.productId));
+      const leftovers = await tx.lorryStock.findMany({
+        where: { lorryId, productId: { notIn: Array.from(settledIds) as string[] }, OR: [{ quantity: { not: 0 } }, { freeQuantity: { not: 0 } }] },
+        include: { product: { select: { name: true } } }
+      });
+      for (const ls of leftovers) {
+        const reg = roundQty(Math.max(0, ls.quantity || 0));
+        const free = roundQty(Math.max(0, ls.freeQuantity || 0));
+        if (reg > 0 || free > 0) {
+          await tx.product.update({
+            where: { id: ls.productId },
+            data: { currentStock: reg > 0 ? { increment: reg } : undefined, freeStock: free > 0 ? { increment: free } : undefined }
+          });
+          for (const [q, isFree] of [[reg, false], [free, true]] as Array<[number, boolean]>) {
+            if (q <= 0) continue;
+            await tx.stockMovement.create({
+              data: { productId: ls.productId, type: 'LORRY_RETURN', quantity: q, isFreeIssue: isFree, referenceId: loading.loadingNumber,
+                notes: `${isFree ? 'Free issue stock' : 'Stock'} left on Lorry ${lorry.vehicleNumber} (not on gate pass) returned at settlement` }
+            });
+          }
+          totalReturned += reg;
+          totalReturnedFree += free;
+        }
+        await tx.lorryStock.update({ where: { id: ls.id }, data: { quantity: 0, freeQuantity: 0 } });
       }
 
       await roundQtyNoise(tx);
@@ -4788,7 +4816,10 @@ app.get('/api/orders/:id', async (req: Request, res: Response) => {
         allocations: { select: { amount: true, payment: { select: { chequeStatus: true } } } }
       }
     });
-    res.json(withBillingSplit(order));
+    // Whether the lorry trip this bill belongs to was already settled (the bill editor warns about it)
+    const tripId = await loadingForMoment(prisma, order.lorryId, order.createdAt);
+    const trip = tripId ? await prisma.lorryLoading.findUnique({ where: { id: tripId }, select: { status: true } }) : null;
+    res.json({ ...withBillingSplit(order), tripSettled: trip?.status === 'SETTLED' });
   } catch (error: any) {
     res.status(404).json({ error: 'Order not found' });
   }
@@ -5283,7 +5314,8 @@ app.post('/api/orders', async (req: Request, res: Response) => {
 // Returns and payments on the bill are kept as they are.
 app.put('/api/orders/:id/edit', async (req: Request, res: Response) => {
   const { id } = req.params;
-  const { editedByUserId, items, discountAmount, discountPercentage, paperBillNumber } = req.body;
+  // paidAtBilling (optional): change how much was paid when the bill was made, i.e. switch Cash / Credit / Partial
+  const { editedByUserId, items, discountAmount, discountPercentage, paperBillNumber, paidAtBilling } = req.body;
 
   try {
     const editor = typeof editedByUserId === 'string' && editedByUserId
@@ -5299,9 +5331,13 @@ app.put('/api/orders/:id/edit', async (req: Request, res: Response) => {
     const updated = await prisma.$transaction(async (tx) => {
       const existing = await tx.order.findUniqueOrThrow({
         where: { id },
-        include: { items: true, customer: true, lorry: true, allocations: { select: { id: true } } }
+        include: { items: true, customer: true, lorry: true, allocations: { select: { id: true, amount: true, payment: { select: { chequeStatus: true } } } } }
       });
       if (existing.status === 'CANCELLED') throw new Error('Cancelled bills cannot be edited.');
+      const wantsPaymentChange = paidAtBilling !== undefined && paidAtBilling !== null && paidAtBilling !== '';
+      if (wantsPaymentChange && existing.paymentMethod === 'CHEQUE') {
+        throw new Error('This bill was paid by cheque. Its payment cannot be switched to cash or credit here; void or bounce the cheque instead.');
+      }
 
       // 1. New bill lines
       const newLines: { productId: string; quantity: number; freeQuantity: number; unitPrice: number; lineTotal: number }[] = [];
@@ -5427,11 +5463,40 @@ app.put('/api/orders/:id/edit', async (req: Request, res: Response) => {
       const returnAmount = existing.returnAmount || 0;
       const netTotal = Math.max(0, Math.round((subtotal - discount - returnAmount) * 100) / 100);
       // paidAmount follows every later payment (and bounces); cashReceived is only a fallback for old bills
-      const paid = (existing.paidAmount || 0) > 0 || existing.allocations.length > 0 ? (existing.paidAmount || 0) : (existing.cashReceived || 0);
+      const oldPaid = (existing.paidAmount || 0) > 0 || existing.allocations.length > 0 ? (existing.paidAmount || 0) : (existing.cashReceived || 0);
+      let paid = oldPaid;
 
-      const oldBalance = existing.balanceAmount > 0 ? existing.balanceAmount : Math.max(0, existing.netTotal - paid);
+      // Payment switch (Cash / Credit / Partial): set what was paid at billing; later collections stay as they are
+      let paymentMethod = existing.paymentMethod;
+      let cashReceived = existing.cashReceived;
+      let paymentNote = '';
+      if (wantsPaymentChange) {
+        const wanted = parseFloat(paidAtBilling);
+        if (!Number.isFinite(wanted) || wanted < 0) throw new Error('Enter a valid amount paid on the bill.');
+        const later = roundMoney(existing.allocations.filter(a => a.payment?.chequeStatus !== 'BOUNCED').reduce((s, a) => s + (a.amount || 0), 0));
+        const maxAtBilling = roundMoney(Math.max(0, netTotal - later));
+        if (wanted > maxAtBilling + 0.009) {
+          throw new Error(later > 0
+            ? `Rs. ${later.toFixed(2)} was already collected on this bill later, so at most Rs. ${maxAtBilling.toFixed(2)} can be paid on the bill itself.`
+            : `The amount paid on the bill cannot be more than its total (Rs. ${netTotal.toFixed(2)}).`);
+        }
+        const atBilling = roundMoney(Math.min(wanted, maxAtBilling));
+        if (existing.customer?.code === 'WALK-IN' && atBilling < maxAtBilling - 0.009) {
+          throw new Error('Walk-in bills must be fully paid. Choose a registered customer to give credit.');
+        }
+        const oldAtBilling = splitBillAtBilling({ ...existing, allocations: existing.allocations }).paid;
+        paid = roundMoney(atBilling + later);
+        cashReceived = paid;
+        paymentMethod = atBilling <= 0.009 ? 'CREDIT' : (atBilling >= netTotal - 0.009 ? 'CASH' : 'PARTIAL');
+        const label = (m: string | null, amt: number) => (m === 'CREDIT' ? 'Credit' : m === 'PARTIAL' ? `Partial (Rs. ${amt.toFixed(2)} paid)` : `Cash (Rs. ${amt.toFixed(2)})`);
+        if (paymentMethod !== existing.paymentMethod || Math.abs(atBilling - oldAtBilling) > 0.009) {
+          paymentNote = `; payment ${label(existing.paymentMethod, oldAtBilling)} → ${label(paymentMethod, atBilling)}`;
+        }
+      }
+
+      const oldBalance = existing.balanceAmount > 0 ? existing.balanceAmount : Math.max(0, existing.netTotal - oldPaid);
       const newBalance = Math.max(0, netTotal - paid);
-      const oldExcess = Math.max(0, paid - existing.netTotal);
+      const oldExcess = Math.max(0, oldPaid - existing.netTotal);
       const newExcess = Math.max(0, paid - netTotal);
       const outstandingDelta = (newBalance - oldBalance) - (newExcess - oldExcess);
 
@@ -5451,7 +5516,7 @@ app.put('/api/orders/:id/edit', async (req: Request, res: Response) => {
 
       const paymentStatus = newBalance <= 0.009 ? 'PAID' : (paid > 0 ? 'PARTIAL' : 'UNPAID');
       const stamp = new Date().toLocaleString('en-GB', { dateStyle: 'short', timeStyle: 'short' });
-      const auditNote = `[Edited by ${editor.fullName} on ${stamp}: Rs. ${existing.netTotal.toFixed(2)} → Rs. ${netTotal.toFixed(2)}]`;
+      const auditNote = `[Edited by ${editor.fullName} on ${stamp}: Rs. ${existing.netTotal.toFixed(2)} → Rs. ${netTotal.toFixed(2)}${paymentNote}]`;
 
       await tx.orderItem.deleteMany({ where: { orderId: id } });
       await roundQtyNoise(tx);
@@ -5464,6 +5529,7 @@ app.put('/api/orders/:id/edit', async (req: Request, res: Response) => {
           netTotal,
           balanceAmount: newBalance,
           paymentStatus,
+          ...(wantsPaymentChange ? { paymentMethod, paidAmount: paid, cashReceived } : {}),
           notes: [existing.notes, auditNote].filter(Boolean).join('\n'),
           items: { create: newLines }
         },
@@ -5908,7 +5974,9 @@ const withBillingSplit = (o: any) => {
     ...rest,
     paidAtBilling: split.paid,
     cashAtBilling: o.paymentMethod === 'CHEQUE' ? 0 : split.paid,
-    creditAtBilling: split.credit
+    creditAtBilling: split.credit,
+    // Collections made on this bill after it was billed (bounced cheques left out)
+    paidLater: roundMoney((allocations || []).filter((a: any) => a.payment?.chequeStatus !== 'BOUNCED').reduce((s: number, a: any) => s + (a.amount || 0), 0))
   };
 };
 
@@ -5989,6 +6057,69 @@ async function syncLoadingTotals(db: any, loadingId: string | null | undefined) 
 }
 
 // The loading sheet whose trip covers a moment for a lorry (the latest one loaded at or before it).
+// Older versions opened a new gate pass on every loading. Join each lorry's open gate passes made since
+// its last settlement into the first one, so one settlement clears the trip. Safe to run on every start.
+async function mergeOpenLoadings() {
+  const lorries = await prisma.lorryLoading.groupBy({
+    by: ['lorryId'], where: { status: { in: ['LOADED', 'IN_TRANSIT'] } }, _count: { _all: true }
+  });
+  for (const g of lorries) {
+    if ((g._count?._all || 0) < 2) continue;
+    try {
+      await prisma.$transaction(async (tx) => {
+        const lastSettled = await tx.lorryLoading.findFirst({
+          where: { lorryId: g.lorryId, status: 'SETTLED' }, orderBy: { date: 'desc' }, select: { date: true }
+        });
+        const opens = await tx.lorryLoading.findMany({
+          where: { lorryId: g.lorryId, status: { in: ['LOADED', 'IN_TRANSIT'] }, ...(lastSettled ? { date: { gt: lastSettled.date } } : {}) },
+          orderBy: { date: 'asc' },
+          include: { items: true }
+        });
+        if (opens.length < 2) return;
+        const [keep, ...others] = opens;
+        const keepLines = new Map(keep.items.map(i => [i.productId, i.id]));
+        const qtyFields = ['loadedQty', 'loadedFreeQty', 'transferredOutQty', 'transferredOutFreeQty', 'transferredInQty', 'transferredInFreeQty',
+          'soldQty', 'freeQty', 'returnedQty', 'returnedFreeQty', 'discrepancyQty'] as const;
+        let loaded = keep.totalLoadedItems || 0;
+        const merged: string[] = [];
+        for (const o of others) {
+          for (const it of o.items) {
+            const keepLineId = keepLines.get(it.productId);
+            if (keepLineId) {
+              const data: any = {};
+              for (const fld of qtyFields) if ((it as any)[fld]) data[fld] = { increment: (it as any)[fld] };
+              await tx.lorryLoadingItem.update({ where: { id: keepLineId }, data });
+              await tx.lorryLoadingItem.delete({ where: { id: it.id } });
+            } else {
+              await tx.lorryLoadingItem.update({ where: { id: it.id }, data: { loadingId: keep.id } });
+              keepLines.set(it.productId, it.id);
+            }
+          }
+          await tx.expense.updateMany({ where: { loadingId: o.id }, data: { loadingId: keep.id } });
+          await tx.lorryTransfer.updateMany({ where: { fromLoadingId: o.id }, data: { fromLoadingId: keep.id } });
+          await tx.lorryTransfer.updateMany({ where: { toLoadingId: o.id }, data: { toLoadingId: keep.id } });
+          await tx.stockMovement.updateMany({ where: { referenceId: o.loadingNumber }, data: { referenceId: keep.loadingNumber } });
+          loaded += o.totalLoadedItems || 0;
+          merged.push(o.loadingNumber);
+          await tx.lorryLoading.delete({ where: { id: o.id } });
+        }
+        await tx.lorryLoading.update({
+          where: { id: keep.id },
+          data: {
+            totalLoadedItems: roundQty(loaded),
+            notes: [keep.notes, `[Merged gate passes ${merged.join(', ')} into this one]`].filter(Boolean).join('\n')
+          }
+        });
+        await roundQtyNoise(tx);
+        await syncLoadingTotals(tx, keep.id);
+        console.log(`[Gate Pass] Lorry ${g.lorryId}: merged ${merged.join(', ')} into ${keep.loadingNumber}`);
+      });
+    } catch (err) {
+      console.error(`[Gate Pass] Merge failed for lorry ${g.lorryId}:`, err);
+    }
+  }
+}
+
 async function loadingForMoment(db: any, lorryId: string | null | undefined, at: Date) {
   if (!lorryId) return null;
   const ld = await db.lorryLoading.findFirst({
@@ -9843,7 +9974,10 @@ async function backfillBillReps() {
   }
 }
 
-ensureSchemaUpgrades().finally(() => {
+ensureSchemaUpgrades()
+  // Join open gate passes left by older versions before taking requests
+  .then(() => mergeOpenLoadings().catch(err => console.error('[Gate Pass] Merge skipped:', err)))
+  .finally(() => {
   app.listen(Number(PORT), HOST, async () => {
     console.log(`[Express Backend] Distributor Server active on http://${HOST}:${PORT}`);
     await seedIfEmpty();

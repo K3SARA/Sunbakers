@@ -388,7 +388,9 @@ export const LorryLoading: React.FC<LorryLoadingProps> = ({ isActive = true }) =
       });
 
       setSuccessMessage(
-        `Successfully loaded ${res.totalLoadedItems} units into Lorry ${selectedLorry?.vehicleNumber}! Warehouse stock deducted.`
+        res.toppedUp
+          ? `Added ${res.addedUnits ?? 0} units to gate pass ${res.loadingNumber} of Lorry ${selectedLorry?.vehicleNumber} (now ${res.totalLoadedItems} units in total). Warehouse stock deducted.`
+          : `Successfully loaded ${res.totalLoadedItems} units into Lorry ${selectedLorry?.vehicleNumber} on gate pass ${res.loadingNumber}! Warehouse stock deducted.`
       );
       setPrintLoadingData(res);
       setIsPrintModalOpen(true);
@@ -893,7 +895,7 @@ export const LorryLoading: React.FC<LorryLoadingProps> = ({ isActive = true }) =
                   className="flex-1 sm:flex-initial px-6 py-3 bg-[#0071E3] hover:bg-blue-600 active:scale-[0.99] text-white text-xs font-bold rounded-2xl shadow-sm flex items-center justify-center gap-2 transition-all disabled:opacity-50"
                 >
                   <PackageCheck className="w-4 h-4" />
-                  <span>{submitting ? 'Transferring Stock...' : 'Confirm & Load Lorry'}</span>
+                  <span>{submitting ? 'Transferring Stock...' : activeLoading ? `Add to Gate Pass ${activeLoading.loadingNumber}` : 'Confirm & Load Lorry'}</span>
                 </button>
               </div>
             </div>

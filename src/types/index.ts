@@ -78,6 +78,10 @@ export interface LorryTransfer {
 export interface LorryLoading {
   id: string;
   loadingNumber: string;
+  /** Load response only: this loading was added to the lorry's open gate pass */
+  toppedUp?: boolean;
+  /** Load response only: units added by this loading */
+  addedUnits?: number;
   lorryId: string;
   lorry: Lorry;
   routeId?: string | null;
@@ -318,6 +322,10 @@ export interface Order {
   paidAtBilling?: number;
   cashAtBilling?: number;
   creditAtBilling?: number;
+  /** Collections made on the bill after billing (single-bill responses) */
+  paidLater?: number;
+  /** The lorry trip of this bill was already settled (single-bill responses) */
+  tripSettled?: boolean;
   daysOpen?: number;
   allocations?: BillPaymentAllocation[];
   notes?: string | null;

@@ -6,9 +6,10 @@ import { useCurrency } from '../context/CurrencyContext';
 import { allowsDecimalQty, parseQtyInput } from '../utils/weightUnits';
 
 /**
- * Admin-only bill editor: change items, quantities, free units, prices and the
- * bill discount. The server adjusts stock and the customer's balance by the
- * difference only; returns and payments already on the bill stay as they are.
+ * Admin-only bill editor: change items, quantities, free units, prices, the
+ * bill discount and how the bill was paid (Cash / Credit / Partial). The server
+ * adjusts stock and the customer's balance by the difference only; returns and
+ * collections made on the bill later stay as they are.
  */
 
 interface EditLine {
@@ -48,6 +49,15 @@ export const BillEditModal: React.FC<BillEditModalProps> = ({ order, editorUserI
   const [discountType, setDiscountType] = useState<'AMOUNT' | 'PERCENT'>('AMOUNT');
   const [discountValue, setDiscountValue] = useState<string>(String(order.discountAmount || 0));
   const [paperBillNumber, setPaperBillNumber] = useState<string>(order.paperBillNumber || '');
+  // Payment switch: null = leave the payment as it is
+  type PayMode = 'CASH' | 'CREDIT' | 'PARTIAL';
+  const isChequeBill = order.paymentMethod === 'CHEQUE';
+  const isWalkIn = order.customer?.code === 'WALK-IN';
+  // A bill paid in full on the bill apart from later collections counts as Cash here
+  const fullyPaidOnBill = (order.paidAtBilling ?? 0) >= (order.netTotal || 0) - (order.paidLater || 0) - 0.009;
+  const initialPayMode: PayMode = order.paymentMethod === 'CREDIT' ? 'CREDIT' : order.paymentMethod === 'PARTIAL' && !fullyPaidOnBill ? 'PARTIAL' : 'CASH';
+  const [payMode, setPayMode] = useState<PayMode | null>(null);
+  const [partialPaid, setPartialPaid] = useState<string>(String(order.paidAtBilling ?? 0));
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -88,11 +98,19 @@ export const BillEditModal: React.FC<BillEditModalProps> = ({ order, editorUserI
   const discount = Math.min(subtotal, rawDiscount);
   const returnAmount = order.returnAmount || 0;
   const netTotal = Math.max(0, subtotal - discount - returnAmount);
-  const paid = Math.max(order.paidAmount || 0, order.cashReceived || 0);
-  const oldBalance = Math.max(0, (order.netTotal || 0) - paid);
+  const oldPaid = Math.max(order.paidAmount || 0, order.cashReceived || 0);
+  // Collections made later on this bill stay; only the part paid at billing can be switched
+  const paidLater = order.paidLater || 0;
+  const maxAtBilling = Math.max(0, Math.round((netTotal - paidLater) * 100) / 100);
+  const newAtBilling = payMode === null
+    ? null
+    : payMode === 'CASH' ? maxAtBilling : payMode === 'CREDIT' ? 0 : Math.max(0, num(partialPaid));
+  const paid = newAtBilling === null ? oldPaid : newAtBilling + paidLater;
+  const oldBalance = Math.max(0, (order.netTotal || 0) - oldPaid);
   const newBalance = Math.max(0, netTotal - paid);
   const overpaid = Math.max(0, paid - netTotal);
-  const outstandingChange = (newBalance - oldBalance) - (overpaid - Math.max(0, paid - (order.netTotal || 0)));
+  const outstandingChange = (newBalance - oldBalance) - (overpaid - Math.max(0, oldPaid - (order.netTotal || 0)));
+  const shownPayMode: PayMode = payMode ?? initialPayMode;
 
   const updateLine = (key: string, patch: Partial<EditLine>) =>
     setLines((prev) => prev.map((l) => (l.key === key ? { ...l, ...patch } : l)));
@@ -132,13 +150,25 @@ export const BillEditModal: React.FC<BillEditModalProps> = ({ order, editorUserI
       return;
     }
 
+    if (newAtBilling !== null && payMode === 'PARTIAL') {
+      if (!(num(partialPaid) > 0)) {
+        setError('Enter the amount paid on the bill, or choose Credit.');
+        return;
+      }
+      if (num(partialPaid) > maxAtBilling + 0.009) {
+        setError(`At most ${formatMoney(maxAtBilling)} can be paid on this bill${paidLater > 0 ? ` (${formatMoney(paidLater)} was collected later)` : ''}. Choose Cash for a fully paid bill.`);
+        return;
+      }
+    }
+
     setSaving(true);
     try {
       const updated = await OrderService.edit(order.id, {
         editedByUserId: editorUserId,
         items: payloadItems,
         discountAmount: Math.round(discount * 100) / 100,
-        paperBillNumber
+        paperBillNumber,
+        ...(newAtBilling !== null ? { paidAtBilling: Math.round(newAtBilling * 100) / 100 } : {})
       });
       onSaved(updated);
     } catch (err: any) {
@@ -306,6 +336,65 @@ export const BillEditModal: React.FC<BillEditModalProps> = ({ order, editorUserI
               {rawDiscount > subtotal && (
                 <p className="text-[11px] text-amber-700 mt-1">Discount is limited to the subtotal.</p>
               )}
+
+              {/* Payment on the bill: switch Cash / Credit / Partial */}
+              <label className="text-[10px] font-bold uppercase tracking-wider text-slate-500 block mt-4 mb-1">Payment on this bill</label>
+              {isChequeBill ? (
+                <p className="text-[11px] text-slate-500 bg-slate-50 border border-slate-200 rounded-lg px-3 py-2">
+                  Paid by cheque. A cheque bill cannot be switched here; void or bounce the cheque from Cheques instead.
+                </p>
+              ) : (
+                <>
+                  <div className="flex bg-slate-100 p-0.5 rounded-lg text-xs font-semibold">
+                    {(['CASH', 'CREDIT', 'PARTIAL'] as const).map((m) => {
+                      const disabled = isWalkIn && m !== 'CASH';
+                      return (
+                        <button
+                          key={m}
+                          type="button"
+                          disabled={disabled}
+                          onClick={() => {
+                            setPayMode(m);
+                            if (m === 'PARTIAL' && !(num(partialPaid) > 0 && num(partialPaid) < maxAtBilling)) setPartialPaid('');
+                          }}
+                          title={disabled ? 'Walk-in bills must be fully paid' : undefined}
+                          className={`flex-1 px-2.5 py-1.5 rounded-md cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed ${
+                            shownPayMode === m
+                              ? m === 'CREDIT' ? 'bg-rose-600 text-white shadow-2xs' : m === 'PARTIAL' ? 'bg-amber-500 text-white shadow-2xs' : 'bg-emerald-600 text-white shadow-2xs'
+                              : 'text-slate-600'
+                          }`}
+                        >
+                          {m === 'CASH' ? 'Cash (fully paid)' : m === 'CREDIT' ? 'Credit' : 'Partial'}
+                        </button>
+                      );
+                    })}
+                  </div>
+                  {shownPayMode === 'PARTIAL' && (
+                    <div className="flex items-center gap-2 mt-2">
+                      <span className="text-[11px] text-slate-500 shrink-0">Paid on bill Rs.</span>
+                      <input
+                        type="number" min="0" step="any" inputMode="decimal"
+                        value={payMode === null ? String(order.paidAtBilling ?? 0) : partialPaid}
+                        onChange={(e) => { setPayMode('PARTIAL'); setPartialPaid(e.target.value); }}
+                        placeholder="Amount paid"
+                        className="flex-1 text-right bg-slate-50 border border-slate-200 rounded-lg px-3 py-1.5 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500"
+                      />
+                    </div>
+                  )}
+                  <p className="text-[11px] text-slate-500 mt-1">
+                    {payMode === null
+                      ? 'Unchanged. Pick an option to switch how this bill was paid.'
+                      : `Paid on the bill: ${formatMoney(newAtBilling || 0)}; on credit: ${formatMoney(Math.max(0, maxAtBilling - (newAtBilling || 0)))}.`}
+                    {paidLater > 0 && ` ${formatMoney(paidLater)} collected later stays as it is.`}
+                  </p>
+                  {payMode !== null && order.tripSettled && (
+                    <p className="text-[11px] text-amber-700 mt-1 flex items-start gap-1">
+                      <AlertCircle className="w-3.5 h-3.5 shrink-0 mt-px" />
+                      This lorry trip is already settled. Its handed-over cash will not change; sales and credit figures will.
+                    </p>
+                  )}
+                </>
+              )}
             </div>
 
             <div className="bg-slate-50 border border-slate-200 rounded-xl p-3 text-xs space-y-1.5">
@@ -319,7 +408,7 @@ export const BillEditModal: React.FC<BillEditModalProps> = ({ order, editorUserI
                 <span className="font-bold text-slate-900">{formatMoney(netTotal)}</span>
               </div>
               <div className="flex justify-between text-slate-500"><span>Was</span><span>{formatMoney(order.netTotal || 0)}</span></div>
-              <div className="flex justify-between"><span className="text-slate-500">Paid (unchanged)</span><span className="font-semibold">{formatMoney(paid)}</span></div>
+              <div className="flex justify-between"><span className="text-slate-500">{payMode === null ? 'Paid (unchanged)' : 'Paid (new)'}</span><span className="font-semibold">{formatMoney(paid)}</span></div>
               <div className="flex justify-between"><span className="text-slate-500">Balance due</span><span className="font-semibold">{formatMoney(newBalance)}</span></div>
               {order.customer?.code !== 'WALK-IN' && Math.abs(outstandingChange) > 0.009 && (
                 <div className="flex justify-between">

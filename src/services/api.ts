@@ -226,6 +226,8 @@ export const OrderService = {
     discountAmount?: number;
     discountPercentage?: number;
     paperBillNumber?: string;
+    /** Amount paid when the bill was made: switches the bill between Cash / Credit / Partial */
+    paidAtBilling?: number;
   }) =>
     api.put<Order>(`/orders/${id}/edit`, payload).then(r => r.data),
   create: (payload: {
