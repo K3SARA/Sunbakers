@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import {
   CheckCircle2,
   AlertCircle,
@@ -73,6 +73,10 @@ export const LorrySettlement: React.FC<LorrySettlementProps> = ({ isActive }) =>
   const [successMessage, setSuccessMessage] = useState<string | null>(null);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
 
+  // What the user has typed on the open gate pass, so the live refresh does not reset it.
+  const edits = useRef<{ loadingId: string | null; qty: Record<string, number>; cash: string | null }>({ loadingId: null, qty: {}, cash: null });
+  const resetEdits = (loadingId: string | null = null) => { edits.current = { loadingId, qty: {}, cash: null }; };
+
   useLiveRefresh(() => {
     loadLorries();
     if (selectedLorryId) {
@@ -104,6 +108,7 @@ export const LorrySettlement: React.FC<LorrySettlementProps> = ({ isActive }) =>
     try {
       const active = await LorryService.getCurrentLoading(lorryId);
       setActiveLoading(active);
+      if (!active || edits.current.loadingId !== active.id) resetEdits(active?.id ?? null);
 
       if (active) {
         const rows: ReturnRow[] = active.items.map(item => {
@@ -132,14 +137,14 @@ export const LorrySettlement: React.FC<LorrySettlementProps> = ({ isActive }) =>
             soldQty: item.soldQty,
             freeQty: item.freeQty || 0,
             expectedRemaining: expected,
-            returnedQty: retRegular,
+            returnedQty: edits.current.qty[item.productId] ?? retRegular,
             returnedFreeQty: retFree
           };
         });
         const expSum = active.expenses?.reduce((acc, e) => acc + e.amount, 0) || 0;
         const netCash = Math.max(0, active.cashCollected - expSum);
         setReturnRows(rows);
-        setCashHandover(netCash.toString());
+        setCashHandover(edits.current.cash ?? netCash.toString());
       } else {
         setReturnRows([]);
         setCashHandover('');
@@ -155,6 +160,7 @@ export const LorrySettlement: React.FC<LorrySettlementProps> = ({ isActive }) =>
     setSuccessMessage(null);
     setErrorMessage(null);
     setCashOnly(false);
+    resetEdits();
     fetchLoading(lorryId);
   };
 
@@ -163,6 +169,7 @@ export const LorrySettlement: React.FC<LorrySettlementProps> = ({ isActive }) =>
   const updateReturnedQty = (index: number, val: number) => {
     const updated = [...returnRows];
     updated[index].returnedQty = val;
+    edits.current.qty[updated[index].productId] = val;
     setReturnRows(updated);
   };
 
@@ -682,7 +689,7 @@ export const LorrySettlement: React.FC<LorrySettlementProps> = ({ isActive }) =>
                   type="number"
                   step="0.01"
                   value={cashHandover}
-                  onChange={(e) => setCashHandover(e.target.value)}
+                  onChange={(e) => { edits.current.cash = e.target.value; setCashHandover(e.target.value); }}
                   placeholder="0.00"
                   required
                   className="w-full bg-slate-50 border border-slate-200 rounded-xl px-3.5 py-2 font-mono font-bold text-slate-900 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500"
