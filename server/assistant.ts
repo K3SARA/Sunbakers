@@ -444,7 +444,8 @@ Collections later are "old dues collected", not cash sales of the day.`
     keys: ['manufacturing', 'production', 'recipe', 'bom', 'batch', 'overhead', 'production run', 'raw material', 'ingredients'],
     answer: `Manufacturing & BOM:
 - Recipes list the ingredients for one batch. "Est. Overhead Cost per Batch" (gas, power, labour) is added to the ingredient cost.
-- A production run uses the recipe x number of batches: ingredients come off stock, the product goes up, and its cost price = (ingredients + overhead) / quantity made.`
+- A production run uses the recipe x number of batches: ingredients come off stock, the product goes up, and its cost price = (ingredients + overhead) / quantity made.
+- Entered a wrong overhead on a batch? Manufacturing > Production Runs > View / Edit on that batch > Edit next to Overhead Cost, type the right amount, Save. The unit cost and the product's cost price are recalculated, so Profit & Loss and every other report use the corrected cost.`
   },
   {
     title: 'Suppliers and purchases',

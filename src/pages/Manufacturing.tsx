@@ -74,6 +74,10 @@ export const Manufacturing: React.FC<ManufacturingProps> = ({ isActive }) => {
   const [isRecipeModalOpen, setIsRecipeModalOpen] = useState<boolean>(false);
   const [editingRecipe, setEditingRecipe] = useState<Recipe | null>(null);
   const [selectedRunDetail, setSelectedRunDetail] = useState<ProductionRun | null>(null);
+  // Correcting a wrongly entered batch overhead
+  const [overheadEdit, setOverheadEdit] = useState<string | null>(null);
+  const [savingOverhead, setSavingOverhead] = useState<boolean>(false);
+  const [overheadResult, setOverheadResult] = useState<{ ok: boolean; text: string } | null>(null);
   const [batchPrintFormat, setBatchPrintFormat] = useState<'80mm' | 'a4'>('a4');
   const [isRawMaterialModalOpen, setIsRawMaterialModalOpen] = useState<boolean>(false);
   const [editingRawMaterial, setEditingRawMaterial] = useState<Product | null>(null);
@@ -233,6 +237,38 @@ export const Manufacturing: React.FC<ManufacturingProps> = ({ isActive }) => {
   useEffect(() => {
     loadAllData();
   }, []);
+
+  // Close the overhead editor whenever another batch is opened
+  useEffect(() => {
+    setOverheadEdit(null);
+    setOverheadResult(null);
+  }, [selectedRunDetail?.id]);
+
+  const saveOverheadCorrection = async () => {
+    if (!selectedRunDetail || overheadEdit === null) return;
+    const value = parseFloat(overheadEdit);
+    if (isNaN(value) || value < 0) {
+      setOverheadResult({ ok: false, text: 'Enter a valid overhead cost (0 or more).' });
+      return;
+    }
+    try {
+      setSavingOverhead(true);
+      const updated = await ManufacturingService.updateProductionRunOverhead(selectedRunDetail.id, value);
+      setSelectedRunDetail(updated);
+      setOverheadEdit(null);
+      const changed = updated.updatedProducts?.length
+        ? ` Cost price updated for: ${updated.updatedProducts.join(', ')}. All reports now use the corrected cost.`
+        : '';
+      const text = `Overhead for ${updated.batchNumber} corrected to ${formatMoney(value)}.${changed}`;
+      setSuccessMessage(text);
+      setOverheadResult({ ok: true, text });
+      await loadAllData();
+    } catch (err: any) {
+      setOverheadResult({ ok: false, text: err.response?.data?.error || err.message || 'Failed to update the overhead cost.' });
+    } finally {
+      setSavingOverhead(false);
+    }
+  };
 
   const loadAllData = async () => {
     try {
@@ -883,7 +919,7 @@ export const Manufacturing: React.FC<ManufacturingProps> = ({ isActive }) => {
                           onClick={() => setSelectedRunDetail(run)}
                           className="px-2.5 py-1 text-slate-600 hover:text-blue-600 hover:bg-blue-50 font-semibold rounded-lg text-xs transition"
                         >
-                          View BOM
+                          View / Edit
                         </button>
                       </td>
                     </tr>
@@ -2765,10 +2801,70 @@ export const Manufacturing: React.FC<ManufacturingProps> = ({ isActive }) => {
                   <span className="text-slate-400 font-bold block text-[10px] uppercase">
                     Overhead Cost
                   </span>
-                  <span className="font-mono font-bold text-slate-700">
-                    {formatMoney(selectedRunDetail.overheadCost)}
-                  </span>
+                  {overheadEdit === null ? (
+                    <div className="flex items-center gap-2">
+                      <span className="font-mono font-bold text-slate-700">
+                        {formatMoney(selectedRunDetail.overheadCost)}
+                      </span>
+                      {selectedRunDetail.status !== 'CANCELLED' && (
+                        <button
+                          onClick={() => setOverheadEdit(String(selectedRunDetail.overheadCost || 0))}
+                          className="flex items-center gap-1 px-2 py-0.5 rounded-lg text-[11px] font-bold text-blue-600 bg-blue-50 hover:bg-blue-100 transition"
+                          title="Correct a wrongly entered overhead cost"
+                        >
+                          <Pencil className="w-3 h-3" /> Edit
+                        </button>
+                      )}
+                    </div>
+                  ) : (
+                    <div className="flex items-center gap-1.5 mt-0.5">
+                      <input
+                        type="number"
+                        min="0"
+                        step="0.01"
+                        autoFocus
+                        value={overheadEdit}
+                        onChange={(e) => setOverheadEdit(e.target.value)}
+                        onKeyDown={(e) => { if (e.key === 'Enter') saveOverheadCorrection(); if (e.key === 'Escape') setOverheadEdit(null); }}
+                        className="w-28 px-2 py-1 rounded-lg border border-blue-300 font-mono font-bold text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-200"
+                      />
+                      <button
+                        onClick={saveOverheadCorrection}
+                        disabled={savingOverhead}
+                        className="px-2.5 py-1 rounded-lg text-[11px] font-bold text-white bg-blue-600 hover:bg-blue-700 disabled:opacity-50 transition"
+                      >
+                        {savingOverhead ? 'Saving…' : 'Save'}
+                      </button>
+                      <button
+                        onClick={() => setOverheadEdit(null)}
+                        disabled={savingOverhead}
+                        className="px-2 py-1 rounded-lg text-[11px] font-bold text-slate-500 hover:bg-slate-100 transition"
+                      >
+                        Cancel
+                      </button>
+                    </div>
+                  )}
                 </div>
+                {overheadEdit !== null && (() => {
+                  const v = parseFloat(overheadEdit);
+                  const qty = selectedRunDetail.actualQuantity > 0 ? selectedRunDetail.actualQuantity : selectedRunDetail.targetQuantity;
+                  const newUnit = !isNaN(v) && v >= 0 && qty > 0 ? ((selectedRunDetail.totalRawMaterialCost || 0) + v) / qty : null;
+                  return (
+                    <div className="col-span-2 p-2.5 rounded-xl bg-blue-50 border border-blue-100 text-[11px] text-blue-800 leading-relaxed">
+                      {newUnit !== null && (
+                        <span className="block font-bold">
+                          New unit cost: {formatMoney(newUnit)} (was {formatMoney(selectedRunDetail.unitCost)})
+                        </span>
+                      )}
+                      The product's cost price is recalculated, so Profit &amp; Loss, product profit and stock value reports all use the corrected cost.
+                    </div>
+                  );
+                })()}
+                {overheadResult && (
+                  <div className={`col-span-2 p-2.5 rounded-xl text-[11px] font-semibold leading-relaxed border ${overheadResult.ok ? 'bg-emerald-50 border-emerald-200 text-emerald-800' : 'bg-rose-50 border-rose-200 text-rose-800'}`}>
+                    {overheadResult.text}
+                  </div>
+                )}
               </div>
 
               {/* Consumed Raw Materials List */}

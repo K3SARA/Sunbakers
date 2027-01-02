@@ -9106,6 +9106,84 @@ app.post('/api/manufacturing/production-runs/:id/complete', async (req: Request,
   }
 });
 
+// 9b. Correct a production run's overhead cost (e.g. a typing mistake).
+// Recalculates the batch cost and unit cost, and the finished product's cost price when it still
+// comes from this batch. Every report (P&L, product profit, stock value) reads that cost price, so
+// they all pick up the correction. A filling made in this batch carries the new cost on to the
+// later batches that used it.
+app.put('/api/manufacturing/production-runs/:id/overhead', async (req: Request, res: Response) => {
+  try {
+    const { id } = req.params;
+    const newOverhead = Number(req.body?.overheadCost);
+    if (!Number.isFinite(newOverhead) || newOverhead < 0) {
+      return res.status(400).json({ error: 'Enter a valid overhead cost (0 or more).' });
+    }
+    const round4 = (n: number) => Math.round(n * 10000) / 10000;
+    const sameCost = (a: number, b: number) => Math.abs(round4(a) - round4(b)) < 0.0001;
+
+    const result = await prisma.$transaction(async (tx) => {
+      const run = await tx.productionRun.findUniqueOrThrow({ where: { id }, include: { recipe: true } });
+      if (run.status === 'CANCELLED') throw new Error('This batch was cancelled, so its cost cannot be changed.');
+      const oldOverhead = run.overheadCost || 0;
+      const qty = run.actualQuantity > 0 ? run.actualQuantity : run.targetQuantity;
+      const total = (run.totalRawMaterialCost || 0) + newOverhead;
+      const newUnitCost = qty > 0 ? total / qty : 0;
+      const stamp = `[${localYmd(new Date())}] Overhead corrected from ${oldOverhead.toFixed(2)} to ${newOverhead.toFixed(2)}`;
+
+      await tx.productionRun.update({
+        where: { id },
+        data: {
+          overheadCost: newOverhead,
+          totalProductionCost: total,
+          unitCost: newUnitCost,
+          notes: run.notes ? `${run.notes}\n${stamp}` : stamp
+        }
+      });
+
+      const updatedProducts: string[] = [];
+      // Carry a changed batch unit cost to the product, and to later batches that used it as an ingredient.
+      const carryCost = async (productId: string, oldUnit: number, newUnit: number, since: Date, depth: number) => {
+        if (depth > 5 || sameCost(oldUnit, newUnit)) return;
+        const prod = await tx.product.findUnique({ where: { id: productId } });
+        if (prod && sameCost(prod.costPrice || 0, oldUnit) && newUnit > 0) {
+          await tx.product.update({ where: { id: productId }, data: { costPrice: round4(newUnit) } });
+          updatedProducts.push(prod.name);
+        }
+        const laterItems = await tx.productionRunItem.findMany({
+          where: { productId, productionRun: { status: 'COMPLETED', createdAt: { gte: since } } },
+          include: { productionRun: { include: { recipe: true } } }
+        });
+        for (const item of laterItems) {
+          if (!sameCost(item.unitCost, oldUnit)) continue; // that batch used a different cost for this ingredient
+          const lineCost = item.actualQuantity * newUnit;
+          await tx.productionRunItem.update({ where: { id: item.id }, data: { unitCost: newUnit, lineCost } });
+          const pr = item.productionRun;
+          const raw = (pr.totalRawMaterialCost || 0) - (item.lineCost || 0) + lineCost;
+          const prQty = pr.actualQuantity > 0 ? pr.actualQuantity : pr.targetQuantity;
+          const prTotal = raw + (pr.overheadCost || 0);
+          const prUnit = prQty > 0 ? prTotal / prQty : 0;
+          await tx.productionRun.update({
+            where: { id: pr.id },
+            data: { totalRawMaterialCost: raw, totalProductionCost: prTotal, unitCost: prUnit }
+          });
+          if (pr.status === 'COMPLETED') await carryCost(pr.recipe.productId, pr.unitCost, prUnit, pr.createdAt, depth + 1);
+        }
+      };
+      if (run.status === 'COMPLETED') await carryCost(run.recipe.productId, run.unitCost, newUnitCost, run.createdAt, 0);
+
+      const updated = await tx.productionRun.findUniqueOrThrow({
+        where: { id },
+        include: { recipe: { include: { product: true } }, items: { include: { product: true } } }
+      });
+      return { ...updated, updatedProducts };
+    });
+
+    res.json(result);
+  } catch (error: any) {
+    res.status(400).json({ error: error.message });
+  }
+});
+
 // 10. Cancel a Production Run
 app.post('/api/manufacturing/production-runs/:id/cancel', async (req: Request, res: Response) => {
   try {

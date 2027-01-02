@@ -467,6 +467,8 @@ export const ManufacturingService = {
   }) => api.post<ProductionRun>('/manufacturing/production-runs', data).then(r => r.data),
   completeProductionRun: (id: string, data?: { actualQuantity?: number; overheadCost?: number; notes?: string }) =>
     api.post<ProductionRun>(`/manufacturing/production-runs/${id}/complete`, data || {}).then(r => r.data),
+  updateProductionRunOverhead: (id: string, overheadCost: number) =>
+    api.put<ProductionRun & { updatedProducts?: string[] }>(`/manufacturing/production-runs/${id}/overhead`, { overheadCost }).then(r => r.data),
   cancelProductionRun: (id: string) =>
     api.post<ProductionRun>(`/manufacturing/production-runs/${id}/cancel`).then(r => r.data),
   getSummary: () =>
